@@ -1,0 +1,26 @@
+name: test
+on: [push, pull_request]
+
+jobs:
+  checks:
+    # macOS's own /usr/bin/python3 (3.9), the interpreter the hooks run on
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: /usr/bin/python3 -I tests/run.py
+  newer-python:
+    # a newer Python, where -I also drops the script's folder from sys.path
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: python -I tests/run.py unit
+      - run: pip install pytest && pytest -q tests/unit
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/ruff-action@v3
+      - run: ruff format --check

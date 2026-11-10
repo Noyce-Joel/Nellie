@@ -1,0 +1,31 @@
+# Nellie privacy policy
+
+Nellie is a plugin that runs on your computer. Its author runs no server and collects nothing: no account, no
+telemetry, no analytics, no crash reports.
+
+## What Nellie stores
+
+Redacted session archives and markdown memory, in `~/.nellie` on your machine, private to your user account (folders `0700`, files `0600`).
+Archives are deleted oldest first once they pass 200 MB (`archive_mb`), or after a number of days you set
+(`archive_days`). Lines you delete from memory are kept in `forgotten.md`, and lines Nellie drops in `trash.md`,
+until you delete them or set `archive_days`. Uninstalling leaves `~/.nellie`; delete it to remove everything.
+
+## What leaves your machine
+
+- **Model calls.** Redacted conversation text and the memory being updated go to the model through the `claude` CLI
+  (or `codex` for Codex sessions) on the login or provider it already uses. That provider's own terms and privacy
+  policy apply. Set `model` to `none` to send nothing.
+- **GitHub.** If the `gh` CLI is installed, Nellie asks it about the pull requests your open-work notes name. That
+  sends the repository name and pull request number to GitHub under your gh login.
+
+Nothing is sent to the author of Nellie or to any other party.
+
+## Redaction and limits
+
+Keys, tokens, passwords and email addresses are redacted by their shape before anything is stored or sent. Shape
+matching can miss a secret that doesn't look like one, and it doesn't remove names. Text inside
+`<private>…</private>` is dropped, and folders in `exclude_paths` are never stored or sent.
+
+## Contact
+
+Open an issue at https://github.com/Noyce-Joel/Nellie/issues.

@@ -1,0 +1,14 @@
+{
+  "name": "nellie",
+  "description": "Nellie: lightweight per-repo memory for Claude Code.",
+  "owner": {
+    "name": "Joel Noyce"
+  },
+  "plugins": [
+    {
+      "name": "nellie",
+      "source": "./nellie",
+      "description": "Lightweight per-repo memory for Claude Code: every turn archived (redacted), batched Haiku distills that keep a markdown memory current, a short digest at session start, and stored facts shown before an edit or on a prompt that names them."
+    }
+  ]
+}

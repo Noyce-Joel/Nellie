@@ -1,0 +1,84 @@
+{
+  "name": "nellie",
+  "version": "0.5.1",
+  "description": "Lightweight per-repo memory for Claude Code: every turn archived (redacted) as it happens, batched Haiku distills on your own Claude Code login or provider, a short digest at session start, the stored facts that name a file before you edit it, and ask/deny rules you write for Bash commands. Everything in ~/.nellie. No daemon, no MCP server, no telemetry.",
+  "author": {
+    "name": "Joel Noyce"
+  },
+  "homepage": "https://github.com/Noyce-Joel/Nellie",
+  "repository": "https://github.com/Noyce-Joel/Nellie",
+  "license": "MIT",
+  "keywords": [
+    "memory",
+    "hooks",
+    "local",
+    "markdown",
+    "context"
+  ],
+  "documentationUrl": "https://github.com/Noyce-Joel/Nellie#readme",
+  "supportUrl": "https://github.com/Noyce-Joel/Nellie/issues",
+  "privacyPolicyUrl": "https://github.com/Noyce-Joel/Nellie/blob/main/PRIVACY.md",
+  "termsOfServiceUrl": "https://github.com/Noyce-Joel/Nellie/blob/main/LICENSE",
+  "userConfig": {
+    "model": {
+      "type": "string",
+      "title": "Model",
+      "description": "Model alias for the background distill (passed to claude -p --model), or none to keep the archive with no model calls.",
+      "default": "haiku"
+    },
+    "daily_call_cap": {
+      "type": "number",
+      "title": "Daily call cap",
+      "description": "Most background model calls (attempts) per day, across all repos.",
+      "default": 80,
+      "min": 1,
+      "max": 1000
+    },
+    "inject_chars": {
+      "type": "number",
+      "title": "Digest size",
+      "description": "Characters of memory added to each new session (at most 9000).",
+      "default": 5000,
+      "min": 1500,
+      "max": 9000
+    },
+    "idle_minutes": {
+      "type": "number",
+      "title": "Idle minutes",
+      "description": "How long a session must be quiet before its waiting text is distilled.",
+      "default": 10,
+      "min": 1,
+      "max": 1440
+    },
+    "distill_chars": {
+      "type": "number",
+      "title": "Distill every",
+      "description": "Characters of new archive text (conversation plus short tool-output snippets) that make an open session's memory update.",
+      "default": 36000,
+      "min": 2000,
+      "max": 200000
+    },
+    "archive_mb": {
+      "type": "number",
+      "title": "Archive size cap (MB)",
+      "description": "Most megabytes of session archives kept across all repos; the oldest go first, never a running session's.",
+      "default": 200,
+      "min": 10,
+      "max": 100000
+    },
+    "archive_days": {
+      "type": "number",
+      "title": "Archive age cap (days)",
+      "description": "Session archives untouched for longer than this are deleted; 0 keeps them until the size cap (memory.md is never deleted).",
+      "default": 0,
+      "min": 0,
+      "max": 3650
+    },
+    "exclude_paths": {
+      "type": "string",
+      "title": "Excluded paths",
+      "description": "Comma-separated folders whose sessions are never stored or sent.",
+      "default": ""
+    }
+  }
+}

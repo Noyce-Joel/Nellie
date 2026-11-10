@@ -1,0 +1,18 @@
+# Tool settings only. Nellie has no build step and no dependencies: it runs on macOS's own /usr/bin/python3.
+[tool.ruff]
+line-length = 120
+target-version = "py39"
+src = ["nellie", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["E501"]  # ruff format keeps code to 120 columns; a long comment or message stays whole
+
+[tool.ruff.lint.per-file-ignores]
+# %-formatted templates for the driver scripts checks write; lambdas run on the spot inside a loop
+"tests/**" = ["UP031", "B023", "E731"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["nellie", "tests/unit", "tests/e2e"]  # the package; support.py and harness.py
+addopts = "--import-mode=importlib"  # unit/ and e2e/ may both have a test_digest.py

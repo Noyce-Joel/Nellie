@@ -1,0 +1,6 @@
+interface:
+  display_name: "Nellie rule"
+  short_description: "Write a standing rule into Nellie's memory"
+  default_prompt: "Use $nellie-rule to add this rule: "
+policy:
+  allow_implicit_invocation: false

@@ -1,0 +1,12 @@
+{
+  "name": "nellie",
+  "version": "0.5.1",
+  "description": "Lightweight per-repo memory for Codex: every turn archived (redacted) as it happens, batched distills on your own ChatGPT login that keep a markdown memory current while a session runs, and a short digest at session start. Everything in ~/.nellie, shared with Claude Code. No daemon, no MCP server, no telemetry.",
+  "author": {
+    "name": "Joel Noyce"
+  },
+  "homepage": "https://github.com/Noyce-Joel/Nellie",
+  "license": "MIT",
+  "skills": "./skills/",
+  "hooks": "./hooks/codex.json"
+}
