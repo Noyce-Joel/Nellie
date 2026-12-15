@@ -210,7 +210,7 @@ def expire(mem, today, closed=None, ttl=True):
             why[f["id"]] = ("expire", None)
     mem["facts"] = [f for f in mem["facts"] if why.get(f["id"]) not in (("closed", None), ("expire", None))]
     over = sorted(
-        (f for f in mem["facts"] if f["type"] == "open"),
+        (f for f in reversed(mem["facts"]) if f["type"] == "open"),  # same date: keep the later additions
         key=lambda f: (bool(f.get("pin")), not done(f), f["date"]),
         reverse=True,
     )[MAX_OPEN:]

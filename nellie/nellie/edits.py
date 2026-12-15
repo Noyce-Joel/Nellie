@@ -68,10 +68,12 @@ def to_trash(before, after, why, key=str):
 
 def cap(mem, n, kind=None):
     """Drops the oldest-touched facts (of `kind`, if given) beyond the newest n; returns how many went. Never a pinned
-    one: it is yours, and takes one of the n places."""
+    one: it is yours, and takes one of the n places. For equal dates, retain the later additions first."""
     mine = [f for f in mem["facts"] if kind in (None, f["type"])]
     pins = sum(bool(f.get("pin")) for f in mine)
-    old = sorted((f for f in mine if not f.get("pin")), key=lambda f: f["date"], reverse=True)[max(0, n - pins) :]
+    old = sorted((f for f in reversed(mine) if not f.get("pin")), key=lambda f: f["date"], reverse=True)[
+        max(0, n - pins) :
+    ]
     mem["facts"] = [f for f in mem["facts"] if f not in old]
     for f in old:
         gone(mem, f, "cap")

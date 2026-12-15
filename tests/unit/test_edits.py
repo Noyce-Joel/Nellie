@@ -283,3 +283,18 @@ def test_deletion_matching_keeps_unicode_and_never_matches_empty_keys():
     assert edits.tombstoned("Cafe\u0301!", deleted) == "Café"
     assert edits.tombstoned("Straße", deleted) == "STRASSE"
     assert edits.tombstoned("!", deleted) is None and edits.tombstoned("", deleted) is None
+
+
+def test_equal_day_caps_keep_pins_and_later_additions():
+    day = "2026-11-11"
+    for kind, prefix, n in (("decision", "d", distill.PAGE_FACTS), ("open", "o", memory.MAX_OPEN)):
+        mem = memory.parse(
+            "".join(f"- [{prefix}{i}{'!' if i == 1 else ''}] {day} · item {i}\n" for i in range(1, n + 1))
+        )
+        assert edits.apply_ops(mem, [dict(op="add", type=kind, text="latest addition")], day) == (1, 0)
+        if kind == "open":
+            memory.expire(mem, day)
+        else:
+            assert edits.cap(mem, n) == 1
+        assert [f["id"] for f in mem["facts"]] == [prefix + "1"] + [f"{prefix}{i}" for i in range(3, n + 2)]
+        assert mem["facts"][-1]["text"] == "latest addition"
