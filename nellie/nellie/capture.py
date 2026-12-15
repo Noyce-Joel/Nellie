@@ -7,7 +7,7 @@ import os
 import signal
 import sys
 
-from nellie import archive, config, disk, edits, inject, llm, projects, schedule, transcripts
+from nellie import archive, config, disk, edits, evidence, inject, llm, projects, schedule, transcripts
 
 SLICE_BYTES = 4 << 20
 ALARM_S = 0
@@ -26,6 +26,7 @@ def capture_session(
     reopened=False,
     start=None,
     defer_render=False,
+    observe=False,
 ):
     """Register the session if new, then append its new transcript lines to its archive, one committed slice of
     about SLICE_BYTES at a time (a deadline only ever cuts off the tail): read and redact outside the state lock,
@@ -64,6 +65,10 @@ def capture_session(
             text, off, meta = archive.capture_text(snap, path, current, SLICE_BYTES)
             if off == snap["cap_offset"]:
                 break
+            mark = None
+            if observe and text and config.opt("handoff", "on") != "off":
+                with contextlib.suppress(OSError, ValueError):  # optional, never hold up saving the turn
+                    mark = evidence.checkpoint(snap, text, meta, current)
             with schedule.lock():
                 state = schedule.load()
                 e = state["sessions"][path]
@@ -76,6 +81,11 @@ def capture_session(
                 with contextlib.suppress(OSError):
                     disk.atomic_write(inject.render_marker(pdir), "")
                 archive.capture_commit(e, text, off, meta, os.path.join(pdir, "sessions"))
+                if text:
+                    if mark:
+                        e["handoff"] = mark
+                    else:
+                        e.pop("handoff", None)
                 config.save(config.STATE2, state)
             schedule.touch_pending()
     except Exception as ex:  # noqa: BLE001 - said in the digest too, not only in nellie.log; the next capture retries
@@ -110,6 +120,12 @@ def housekeep(state, now):
     of ledger and the last 1 MB of log; drop forgotten.md's and trash.md's lines older than `archive_days` (if set). memory.md and topic pages are never
     touched."""
     state["housekept"], sess = now, state["sessions"]
+    for entry in sess.values():
+        mark = entry.get("handoff")
+        if mark:
+            t = transcripts.local(mark.get("time"))
+            if not t or now - t.timestamp() >= evidence.WINDOW or not os.path.isfile(entry.get("archive") or ""):
+                entry.pop("handoff")
     live = {e.get("archive") for p, e in sess.items() if not schedule.finality(p, e, now)[1]}
     waiting = {e.get("archive") for e in sess.values() if e["conv_len"] > e["distilled"]}
     files = sorted(
@@ -145,6 +161,7 @@ def housekeep(state, now):
         for p, e in sess.items()
         if not os.path.exists(p)
         and e["conv_len"] <= e["distilled"]
+        and not e.get("handoff")
         and not (e.get("skipped") and os.path.exists(e.get("archive") or ""))
     ]:  # a skip's note lasts as its text
         del sess[p]
@@ -237,5 +254,6 @@ def event(seconds, capture=False):
         reopened=name == "SessionStart",
         start=cwd,
         defer_render=capture and name == "SessionEnd",
+        observe=name in ("Stop", "SessionEnd"),
     )
     return tp

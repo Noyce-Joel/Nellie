@@ -7,21 +7,22 @@ import sys
 _pkg = os.path.dirname(os.path.realpath(__file__))
 sys.path[:] = [os.path.dirname(_pkg)] + [p for p in sys.path if p and os.path.realpath(p) != _pkg]
 
-if sys.argv[1:2] == ["allow"]:  # PreToolUse, before every tool call that names ~/.nellie: load nothing else
+if sys.argv[1:2] == ["start"]:
+    from nellie import handoff
+
+    handoff.start(sys.argv[2])
+elif sys.argv[1:2] == ["allow"]:  # PreToolUse, before every tool call that names ~/.nellie: load nothing else
     from nellie import allow
 
     allow.allow()
-elif sys.argv[1:2] in (["start"], ["edit"]):
+elif sys.argv[1:2] == ["edit"]:
     import json
 
-    from nellie import config, disk, projects
+    from nellie import projects
 
     key = sys.argv[2]
     if projects.hook_blocked(key, json.load(sys.stdin)):
         sys.exit(1)
-    if sys.argv[1] == "start":
-        path = os.path.join(config.M, "projects", key, "inject.json")
-        sys.stdout.write(disk.read(path if key and os.path.isfile(path) else config.GLOBAL))
 elif sys.argv[1:2] == ["recall"]:  # UserPromptSubmit, every prompt: the same
     from nellie import recall
 
