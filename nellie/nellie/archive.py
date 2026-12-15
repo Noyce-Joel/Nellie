@@ -176,8 +176,10 @@ def capture_text(entry, transcript, excludes=(), limit=None):
     meta["session_id"] = sid or "log-" + hashlib.sha256(os.fsencode(transcript)).hexdigest()
     if not entry["cap_offset"] and transcripts.client_of(transcript) == "codex":
         meta["client"] = "codex"
-    meta["days"] = []
-    text = transcripts.shrink(lines, ARCHIVE_RESULT_CHARS, sid, excludes, context, meta["days"])
+    meta["days"], meta["tool_ids"] = [], []
+    text = transcripts.shrink(
+        lines, ARCHIVE_RESULT_CHARS, sid, excludes, context, meta["days"], tool_ids=meta["tool_ids"]
+    )
     if context:
         # Never persist an excluded folder's name. Keep skipping until Codex supplies a new turn context.
         if not transcripts._own(context, None, excludes):

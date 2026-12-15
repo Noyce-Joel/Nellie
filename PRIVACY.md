@@ -10,12 +10,14 @@ Archives are deleted oldest first once they pass 200 MB (`archive_mb`), or after
 (`archive_days`). Lines you delete from memory are kept in `forgotten.md`, and lines Nellie drops in `trash.md`,
 until you delete them or set `archive_days`. Uninstalling leaves `~/.nellie`; delete it to remove everything.
 
+For handoffs, session state includes checkout and branch, HEAD when available, paths and file timestamps and sizes, hashes and references to the supporting notes and archive. A session entry can stay for seven days after its host transcript disappears. Set `"handoff": "off"` in `~/.nellie/options.json` to disable this feature.
+
 ## What leaves your machine
 
 - **Model calls.** Redacted conversation text and the memory being updated go to the model through the `claude` CLI
   (or `codex` for Codex sessions) on the login or provider it already uses. That provider's own terms and privacy
-  policy apply. Set `model` to `none` to stop these background model calls. Hooks can still show saved notes to
-  your agent, and GitHub checks still run.
+  policy apply. Set `model` to `none` to stop background model calls. GitHub checks still run.
+- **Startup context.** The client you open receives the digest, which may include a handoff from either client, relevant paths, test commands and recognized test counts or exit codes. Its provider can see that context even with background model calls disabled.
 - **GitHub.** If the `gh` CLI is installed, Nellie asks it about the pull requests your open-work notes name. That
   sends the repository name and pull request number to GitHub under your gh login.
 

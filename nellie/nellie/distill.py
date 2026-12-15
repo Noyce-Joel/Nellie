@@ -1,10 +1,11 @@
 """One distill step: prepare a snapshot, call the model once, commit its ops to memory."""
 
+import contextlib
 import json
 import os
 import re
 
-from nellie import archive, disk, edits, llm, memory, redact, rules, transcripts
+from nellie import archive, disk, edits, evidence, llm, memory, redact, rules, transcripts
 
 SESSION_WORDS = 40
 SEGMENT_WORDS, MIN_SEGMENT_WORDS = (
@@ -33,6 +34,8 @@ Keep what a future session would otherwise have to rediscover:
 - rule: a standing instruction from the user to the agent (see RULES below)
 - gotcha: an error or surprise the session hit (E: lines, failed attempts, wrong assumptions)
   AND its fix or workaround; name the exact command, file or setting
+For the latest decision and unfinished agent step only, use quote to cite 4-10 exact words of support
+from one U: entry (for the agent step U: or A:). Omit when unsupported. An agent proposal is never a user commitment.
 Check every type for every excerpt. When the user picks an option, approves a plan or turns
 one down, that is a decision.
 RULES. A rule op needs all three: (1) it tells the AGENT how to work, write or decide; what the product should do,
@@ -299,6 +302,9 @@ def commit(
             memory_path, memory.render(memory.empty(project or entry.get("cwd") or "")), apply, today, project
         )
     )
+    if src == "distill" and entry.get("handoff"):
+        with contextlib.suppress(OSError, ValueError, TypeError):
+            evidence.link(entry, ops, memory_path, written, text)
     entry["distilled"] += used
     entry["seg_from"] = end
     return tuple(map(sum, zip(*res)))

@@ -99,7 +99,14 @@ def _codex(r):
                 base,
                 type="assistant",
                 message={
-                    "content": [{"type": "tool_use", "name": str(p.get("name") or "?"), "input": {"command": str(inp)}}]
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": p.get("call_id"),
+                            "name": str(p.get("name") or "?"),
+                            "input": {"command": str(inp)},
+                        }
+                    ]
                 },
             )
         ]
@@ -111,7 +118,11 @@ def _codex(r):
                 type="user",
                 message={
                     "content": [
-                        {"type": "tool_result", "content": out if isinstance(out, (str, list)) else json.dumps(out)}
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": p.get("call_id"),
+                            "content": out if isinstance(out, (str, list)) else json.dumps(out),
+                        }
                     ]
                 },
             )
@@ -193,7 +204,7 @@ def _report(r):
     return None
 
 
-def _shrink_record(r, results):
+def _shrink_record(r, results, tool_ids):
     out = []
     content = (r.get("message") or {}).get("content")
     role = "U" if r["type"] == "user" else "A"
@@ -211,15 +222,17 @@ def _shrink_record(r, results):
             if txt and not txt.startswith("<local-command"):  # a command's output; Claude Code's caveats are isMeta
                 out.append(_entry(role, txt, 4000 if role == "U" else 8000))
         elif t == "tool_use":
+            tool_ids.append(b.get("id"))
             out.append(_entry("T", _tool_summary(b.get("name", "?"), b.get("input")), 400))
         elif t == "tool_result" and (b.get("is_error") or results):
+            tool_ids.append(b.get("tool_use_id"))
             c = b.get("content")
             c = c if isinstance(c, str) else " ".join(x.get("text", "") for x in (c or []) if isinstance(x, dict))
             out.append(_entry("E", c, 300) if b.get("is_error") else "R: " + cut(" ".join(c[:65536].split()), results))
     return out
 
 
-def shrink(lines, results=0, sid=None, excludes=(), context=None, days=None):
+def shrink(lines, results=0, sid=None, excludes=(), context=None, days=None, *, tool_ids=None):
     """Transcript JSONL lines -> redacted 'U:/A:/T:/E:/S:' entries, one per line plus indented continuations. S: is a
     subagent's final report (_report). Drops thinking, tool output, meta, sidechains (a subagent's own transcript), and
     records that aren't this session's own (_own). results > 0 also keeps
@@ -237,7 +250,10 @@ def shrink(lines, results=0, sid=None, excludes=(), context=None, days=None):
             if report is not None:
                 out += [_entry("S", report.strip(), SUBAGENT_CHARS)] * bool(report.strip())
             elif not r.get("isMeta"):
-                out += _shrink_record(r, results)
+                ids = []
+                out += _shrink_record(r, results, ids)
+                if tool_ids is not None:
+                    tool_ids.extend(ids)  # same order as T/E/R entries, only after the entire record succeeded
             if days is not None and len(out) > before:
                 stamp = r.get("timestamp")
                 if local(stamp) and (not days or days[-1][1] != stamp[:10]):
