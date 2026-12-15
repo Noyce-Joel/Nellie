@@ -10,6 +10,11 @@ from nellie import config, digest, disk, github, memory, projects, recall, sched
 LIVE_S = 2 * 3600  # live: active in the last 2 h
 
 
+def render_marker(pdir):
+    """A captured turn whose live line may still be missing. Set and cleared under the same state lock."""
+    return os.path.join(pdir, ".needs-render")
+
+
 def warn(pdir, root, status, state, note=None):
     """Rewrite inject.json: the digest with this repo's live sessions, plus a warning you see while calls are
     paused or capped, this repo's turns aren't saved (`note`), its updates are failing or its text was skipped. A
@@ -94,6 +99,9 @@ def warn(pdir, root, status, state, note=None):
     elif mem is not None:  # nothing to say: a warning from before goes too
         with contextlib.suppress(FileNotFoundError):
             os.remove(path)
+    # A read error publishes a warning, which the next start must also see.
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(render_marker(pdir))
 
 
 def warn_global():

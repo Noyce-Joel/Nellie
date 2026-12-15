@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import tempfile
+from unittest.mock import patch
 
 from nellie import recall
 
@@ -52,17 +53,49 @@ def test_keys_match_a_path_or_a_name_only_one_file_has():
         "web/partner-chat.tsx",
         "docs/MEMORY.md",
     ]
-    k = lambda text, names=None: recall.keys(text, files, names or {})
+    k = lambda text, *others: next(recall.keys([text, *others], files))
     assert k("lib/x.ts is generated") == {"lib/x.ts"}
     assert k("x.ts is generated") == {"web/lib/x.ts"}, "a name one tracked file has: that file's path"
     assert k("follow plan.md") == set() and k("follow a/plan.md") == {"a/plan.md"}, "CLASH: by name never"
     assert k("memory.md holds the overview") == set(), "MEMORY.md vs memory.md"
     assert k("util.ts is shared") == set(), "a name in two folders"
-    assert k("x.ts again", {"x.ts": {"x.ts", "old/x.ts"}}) == set(), "two paths in the store share the name"
+    assert k("x.ts again", "old/x.ts") == set(), "two paths in the store share the name"
     assert k("the partner-chat container") == {"web/partner-chat.tsx"}, "a stem one file has"
-    assert recall.keys("x.ts is generated", None, {}) == set(), "no index: no name matches"
+    assert next(recall.keys(["x.ts is generated"], None)) == set(), "no index: no name matches"
     assert k("list it in the repo's .claude/launch.json") == {".claude/launch.json"}, "a dot folder keeps its dot"
     assert k("set it in ~/.codex/config.toml or /etc/a.conf") == set(), "a home or absolute path is not the repo's"
+
+
+def test_file_keys_resolve_all_mentions_in_one_pass():
+    files = [
+        "lib/x.ts",
+        "other/lib/x.ts",
+        "other/LIB/X.ts",
+        "pkg/Long_Name.test.ts",
+        "a/same-name.py",
+        "b/same-name.js",
+    ]
+    texts = [
+        "lib/x.ts ../lib/x.ts",  # exact path plus a suffix
+        "./other/lib/x.ts LIB/X.ts unknown/file.py",
+        "Long_Name.test.ts",
+        "try long_name",
+        "same-name or x.ts",
+    ]
+    assert list(recall.keys(texts, iter(files))) == [
+        set(),
+        {"other/lib/x.ts", "LIB/X.ts", "unknown/file.py"},
+        {"pkg/Long_Name.test.ts"},
+        {"pkg/Long_Name.test.ts"},
+        set(),
+    ]
+    assert list(recall.keys(texts, None)) == [
+        {"lib/x.ts"},
+        {"other/lib/x.ts", "LIB/X.ts", "unknown/file.py"},
+        set(),
+        set(),
+        set(),
+    ]
 
 
 def test_build_writes_both_indexes_and_never_an_overview_line():
@@ -72,7 +105,8 @@ def test_build_writes_both_indexes_and_never_an_overview_line():
         {"id": "g2", "type": "gotcha", "date": "2026-11-11", "text": "src/hook.sh must stay POSIX: " + "x " * 200},
         {"id": "o3", "type": "open", "date": "2026-11-12", "text": "Agent: fix sync_gmail_once"},
     ]
-    recall.build(pdir, r, facts)
+    with patch.object(recall.config, "M", pdir):
+        recall.build(pdir, r, facts)
     rows = [x.split("\t") for x in open(os.path.join(pdir, "recall.tsv")).read().splitlines()]
     assert [x[:2] for x in rows] == [["src/hook.sh", "g2"]], rows
     assert len(json.loads('"' + rows[0][2] + '"').encode()) <= recall.ITEM_BYTES

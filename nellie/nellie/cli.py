@@ -114,8 +114,8 @@ def render():
     which means you edited one, or when paths.tsv doesn't list the folder: a second clone of a repo is matched to its
     project here (project_dir). Your edits are made to stick (c.settle_all: an edited line pinned, a typed one adopted,
     a deleted one tombstoned) and the digest is written again, this folder's and the one every folder gets. RENDER_S
-    seconds at most, the wait for the lock included: SIGALRM then ends the process, and hook.sh prints the digest it
-    has. No model call, no gh or git run."""
+    seconds at most, including the wait for the lock. After a timeout, hook.sh skips a digest still waiting for
+    a captured turn, otherwise prints the digest it has. No model call, no gh or git run."""
     signal.alarm(RENDER_S)
     if config.disabled():
         return
@@ -141,6 +141,10 @@ def show():
     if projects.ignored(root, os.getcwd()):
         return print(f"no memory for this folder: {root} is a temp or app-data folder, so Nellie keeps nothing here")
     pdir = projects.project_dir(root, False)
+    if pdir and os.path.exists(inject.render_marker(pdir)):
+        render()
+        if os.path.exists(inject.render_marker(pdir)):
+            return print("memory refresh pending for this folder")
     f = os.path.join(pdir, "inject.json") if pdir else None
     print(
         (disk.load(f, {}) if f else {})

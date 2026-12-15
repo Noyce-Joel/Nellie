@@ -50,7 +50,7 @@ case $1$gated in start|--key|edit|prompt|bash1)
       while IFS='	' read -r p k; do [ "$p" = "$root" ] && { key=$k; break; }; done < "$M/paths.tsv"
     else key=$(printf %s "${root#/}" | tr / -)  # an older store before its first job: the name it had then
     fi
-    f="$M/projects/$key/inject.json"
+    p="$M/projects/$key"; f="$p/inject.json"
   }
   lookup
   [ "$1" = --key ] && { printf '%s\n%s\n' "$root" "$key"; exit 0; } ;;
@@ -101,17 +101,21 @@ elif ! [ -x /usr/bin/python3 ]; then
 fi
 if [ "$1" = start ] && [ -z "$why" ]; then
   # A memory file saved after the digest was written: you edited it. Or a newer Nellie (digest.py): its wording. Make the edit stick and write the digest again
-  # first (nellie show --render: 2 s at most, no model call; if it fails, the digest as it is). find, not
+  # first (nellie show --render: 2 s at most, no model call). find, not
   # [ -nt ]: sh compares whole seconds, and an edit can follow a digest within one.
   # A folder paths.tsv doesn't list may be a second clone of a known repo: the same run
   # matches it (a new, temp or excluded folder costs that run at each start until a session registers it).
-  p="$M/projects/$key"; s=$f; [ -f "$s" ] || s="$M/inject.global.json"
-  if [ -z "$key" ] || { [ -f "$s" ] && [ -n "$(find "$M/rules.md" "$M/profile.md" "$p/rules.md" "$p/memory.md" "$p/topics" "$D/nellie/digest.py" -newer "$s" 2>/dev/null)" ]; }; then
+  s=$f; [ -f "$s" ] || s="$M/inject.global.json"
+  # SessionEnd may have saved the tail just before this start, with its background job still to run.
+  if [ -z "$key" ] || [ -f "$p/.needs-render" ] || { [ -f "$s" ] && [ -n "$(find "$M/rules.md" "$M/profile.md" "$p/rules.md" "$p/memory.md" "$p/topics" "$D/nellie/digest.py" -newer "$s" 2>/dev/null)" ]; }; then
     /usr/bin/python3 -I "$D/nellie/__main__.py" show --render >/dev/null 2>>"$M/nellie.log" </dev/null
     [ -n "$key" ] || lookup
   fi
-  # no project digest (a temp folder, or a new one before its first): the rules and profile every folder gets
-  if [ -f "$f" ]; then cat "$f"; elif [ -f "$M/inject.global.json" ]; then cat "$M/inject.global.json"; fi
+  # A pending render that timed out leaves its marker for a retry. Never serve the stale digest in that case.
+  # No project digest (a temp folder, or a new one before its first): the rules and profile every folder gets
+  if [ ! -f "$p/.needs-render" ]; then
+    if [ -f "$f" ]; then cat "$f"; elif [ -f "$M/inject.global.json" ]; then cat "$M/inject.global.json"; fi
+  fi
 elif [ "$1" = start ]; then  # one JSON object: the digest plus why; a stale warning is its last key, and ours wins
   d=; if [ -f "$f" ]; then d=$(cat "$f"); elif [ -f "$M/inject.global.json" ]; then d=$(cat "$M/inject.global.json"); fi
   case $d in '{"'*'}') d="${d%?}, " ;; *) d='{' ;; esac
