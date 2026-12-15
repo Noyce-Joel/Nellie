@@ -1,0 +1,332 @@
+"""A checkout-specific handoff, resolved only at read time. The project digest is shared across checkouts."""
+
+import contextlib
+import json
+import os
+import re
+import sys
+import time
+
+from nellie import archive, config, digest, disk, evidence, memory, projects, redact, schedule, transcripts
+
+LIMIT = 620
+
+
+def _clean(text, n=140):
+    text = " ".join(redact.redact(text).split())
+    text = "".join(c for c in text if c.isprintable())
+    return text if len(text) <= n else text[: n - 1] + "…"
+
+
+def _fact(pdir, ref, source):
+    """An archived quote supports that version only. Hand edits have their own source, the pinned line."""
+    path = ref["path"]
+    if path != "memory.md" and not re.fullmatch(r"topics/[a-z0-9-]{1,40}\.md", path):
+        return None
+    fp = os.path.join(pdir, path)
+    if os.path.realpath(fp) != os.path.realpath(pdir) + "/" + path:
+        return None
+    row = next((r for r in source if evidence.anchor(r) == ref["source"]), None)
+    for f in memory.parse(disk.read(fp))["facts"]:
+        if f["id"] != ref["id"]:
+            continue
+        if f.get("pin"):
+            return _clean(f["text"]), None
+        if row and evidence.fingerprint(f["text"].encode()) == ref["hash"]:
+            return _clean(f["text"]), row
+    return None
+
+
+def _current(pdir, checkout, state, event, now):
+    """Latest by actual recorded activity, including a resumed old file. Don't fall back past a dismissal,
+    a removed archive, a tie, or an unrelated newer task on this checkout."""
+    tree, branch, head = checkout
+    best, selected = 0, None
+    for path, entry in state.get("sessions", {}).items():
+        mark = entry.get("handoff")
+        if not mark or entry.get("key") != os.path.basename(pdir):
+            continue
+        if mark["tree"] != tree or mark["branch"] != branch:
+            continue
+        t = transcripts.local(mark["time"])
+        if not t or not 0 <= now - t.timestamp() < evidence.WINDOW:
+            continue
+        if t.timestamp() == best:
+            selected = None
+        elif t.timestamp() > best:
+            best, selected = t.timestamp(), (path, entry, t, head)
+    if not selected:
+        return None
+    path, entry, _, _ = selected
+    if (
+        entry["handoff"].get("dismissed")
+        or path == event.get("transcript_path")
+        or entry["sid"] == event.get("session_id")
+        or event.get("source") in ("compact", "resume")
+        or not entry["ended"]
+        and now - best < 600
+    ):
+        return None
+    archive = entry["archive"]
+    if (
+        not archive
+        or os.path.dirname(os.path.realpath(archive)) != os.path.join(os.path.realpath(pdir), "sessions")
+        or os.path.islink(archive)
+        or not os.path.isfile(archive)
+    ):
+        return None
+    return selected
+
+
+def _change(mark, head, excludes):
+    delta = []
+    if head and mark["head"] and mark["head"] != head:
+        delta.append("HEAD → " + head[:8])
+    for name, before in mark["files"].items():
+        after = evidence.stamp(mark["tree"], name, excludes)
+        if after is not None and before != after:
+            delta.append(_clean(name, 48) + (" touched" if after else " missing"))
+            break
+    if delta:
+        return "Since capture · " + ", ".join(delta) + ". Check the diff and rerun relevant tests."
+    return "Check git status for uncommitted changes before resuming." if mark["branch"] else ""
+
+
+def _build(pdir, selected, excludes):
+    path, entry, t, head = selected
+    mark = entry["handoff"]
+    source = evidence.rows(entry)
+    if not source:
+        return None
+    client = "Codex" if entry.get("client") == "codex" else "Claude Code"
+    ref = "h" + evidence.fingerprint((client + "/" + entry["sid"] + "/" + mark["hash"]).encode())[:10]
+    archive_only = config.opt("model", "haiku") == "none"
+    pending = entry["conv_len"] > entry["distilled"] and not archive_only
+    proofs, lines = [], []
+    for kind, title in (("decision", "Decision note"), ("open", "Proposed next")):
+        link = mark.get(kind)
+        if not link or pending:
+            continue
+        fact = _fact(pdir, link, source)
+        if not fact:  # a deleted/replaced note must not return as the agent's earlier report
+            return None
+        value, row = fact
+        if row is None:
+            title = "Pinned edit"
+        else:
+            proofs.append([*row, link.get("at", 0)])
+        proofs.append(link)
+        lines.append(f"{title} [{link['id']}] · {value.removeprefix('Agent: ')}")
+    latest = max((i for i, row in enumerate(source) if row[1] == "U"), default=0)
+    source = source[latest:]
+    agent = source[-1] if source[-1][1] == "A" else None
+    tests = evidence.checks(source, mark.get("tools", []))
+    unfinished = "open" in mark and not pending
+    for call, result, cmd, outcome in tests:
+        if result[1] == "E" or re.search(r"\b(?:[1-9]\d* (?:failed|error)|exit [1-9])", outcome):
+            unfinished = True
+        proofs.extend((call, result))
+        lines.append(f"Test output [T/{result[1]}] · {_clean(cmd, 64)} → {outcome}")
+    if agent and "open" not in mark:
+        # Only final, labelled reports. A plan before a later tool call may already have been carried out.
+        hints = {}
+        for m in re.finditer(
+            r"(?im)^(?:[-*] )?(?:\*\*)?(next(?: step)?|stopped|blocked|remaining|todo)(?:\*\*)?:(?:\*\*)? +(.+)$",
+            agent[2],
+        ):
+            key = "stop" if m[1].lower() in ("blocked", "stopped") else "next"
+            hints[key] = _clean(m[0], 85)
+        if hints and (pending or archive_only or len(hints) == 2):
+            report = " ".join(hints[k] for k in ("stop", "next") if k in hints)
+            lines.append(f"Agent report [A] · “{report}”")
+            proofs.append(agent)
+            unfinished = True
+    if not unfinished:
+        return None
+    if not tests:
+        lines.append("No test result identified in this turn.")
+    if pending or archive_only:
+        label = "Archive only" if archive_only else "Summary pending"
+        lines.append(f"{label} · sessions/{_clean(os.path.basename(entry['archive']), 170)}")
+    scope = _clean(mark["branch"], 48) or "this folder"
+    at = f" · HEAD at capture {mark['head'][:8]}" if mark["head"] else ""
+    title = f"Resume · {scope} · {client} · {t:%Y-%m-%d %H:%M}{at} · nellie why {ref}"
+    caution = _change(mark, head, excludes)
+    kept, room = [title], LIMIT - len(title) - len(caution) - 2
+    for line in lines:
+        if len(line) + 1 <= room:
+            kept.append(line)
+            room -= len(line) + 1
+    if caution:
+        kept.append(caution)
+    return dict(ref=ref, block="\n".join(kept), proofs=proofs, entry=entry, path=path)
+
+
+def _resolve(pdir, cwd, state, checkout, event):
+    """Read at most one archive tail and the linked fact files. Fail closed on damaged input."""
+    excludes = projects.excluded()
+    root = projects.repo_root(cwd)
+    if projects.ignored(root, cwd) or projects.blocked(os.path.basename(pdir), root, cwd, state):
+        return None
+    selected = _current(pdir, checkout, state, event, time.time())
+    if selected:
+        entry = selected[1]
+        tree = entry["handoff"]["tree"]
+        paths = [root, entry["start"], tree, entry.get("last_cwd"), event.get("cwd")]
+        paths.extend(os.path.join(tree, name) for name in entry["handoff"]["files"])
+        if not any(transcripts.under(os.path.realpath(p), excludes) for p in paths if p and excludes):
+            return _build(pdir, selected, excludes)
+    return None
+
+
+def _note_hash(line):
+    """Match an exact note before digest.render's missing-file, age and GitHub annotations."""
+    value = re.split(
+        r" \((?:not found: |\d+d\)|#\d+ (?:closed|merged)|[a-f0-9]{7,40} pushed\))", line.removeprefix("- "), maxsplit=1
+    )[0]
+    return evidence.fingerprint(value.encode())
+
+
+def _flagged(text, item):
+    ref = item["entry"]["handoff"].get("open")
+    if not ref:
+        return False
+    return any(
+        _note_hash(line) == ref["hash"]
+        for line in text.split("\n")
+        if line.startswith("- Agent: ")
+        and (" (not found: " in line or digest.CLOSED_NOTE.search(line) or " pushed)" in line)
+    )
+
+
+def _shared(parts, sessions, checkout, item):
+    """Repo-wide decisions stay shared. Hide scoped tasks in other checkouts and repeated session cards.
+    Only suppress an exact version of a task. A newer edit in memory.md takes priority."""
+    other, cards, decisions = set(), set(), set()
+    for entry in sessions:
+        mark = entry.get("handoff")
+        if not mark:
+            continue
+        elsewhere = (mark["tree"], mark["branch"]) != checkout[:2]
+        selected = item and item["entry"] is entry
+        if elsewhere or selected or mark.get("dismissed"):
+            cards.update((archive.sid8(entry), archive.session_ref(entry)))
+        if "open" in mark and (elsewhere or selected and f"[{mark['open']['id']}]" in item["block"]):
+            other.add(mark["open"]["hash"])
+        if selected and "decision" in mark and f"[{mark['decision']['id']}]" in item["block"]:
+            decisions.add(mark["decision"]["hash"])
+
+    def keep(line, title):
+        if title == digest.SESSIONS:
+            m = re.match(r"- \S+ \S+ \[([^]]+)\]:", line)
+            return not m or m[1] not in cards
+        if title in (digest.AGENT, digest.RECENT):
+            return _note_hash(line) not in (other if title == digest.AGENT else decisions)
+        return True
+
+    out = []
+    for part in parts:
+        title, *rows = part.split("\n")
+        chosen = [line for line in rows if keep(line, title)]
+        if chosen or not rows:
+            out.append("\n".join([title, *chosen]))
+    return out
+
+
+def context(out, pdir, cwd, event=None, inspect=False):
+    """Keep the rules and entire search guide. Only drop complete lines from later sections."""
+    if not pdir or config.disabled() or config.opt("handoff", "on") == "off":
+        return None if inspect else out
+    with contextlib.suppress(OSError, ValueError, KeyError, TypeError, AttributeError):
+        state = disk.load(config.STATE2, {})
+        sessions = [
+            e for e in state.get("sessions", {}).values() if e.get("key") == os.path.basename(pdir) and e.get("handoff")
+        ]
+        if sessions:
+            checkout = evidence.checkout(cwd)
+            item = _resolve(pdir, cwd, state, checkout, event or {})
+            if item and inspect:
+                out = disk.load(os.path.join(pdir, "inject.json"), {})
+            hso = out.get("hookSpecificOutput", {})
+            text = hso.get("additionalContext", "")
+            if item and _flagged(text, item):  # never strip a freshness warning to propose the old action
+                item = None
+            if inspect:
+                return item
+            parts = _shared(text.split("\n\n"), sessions, checkout, item)
+            if item:
+                i = int(text.startswith("Rules from your user"))
+                parts.insert(i, item["block"])
+                budget = config.budget()
+                while len("\n\n".join(parts)) > budget:
+                    if len(parts) <= i + 2:  # never cut the rules or the search guide
+                        return out
+                    if parts[-1].count("\n") < 2:
+                        parts.pop()
+                    else:
+                        parts[-1] = parts[-1].rsplit("\n", 1)[0]
+            changed = "\n\n".join(parts).strip()
+            if changed != text:
+                return dict(out, hookSpecificOutput=dict(hso, hookEventName="SessionStart", additionalContext=changed))
+    return None if inspect else out
+
+
+def start(key):
+    """The SessionStart hook. A fresh handoff is never persisted in a cross-worktree cache."""
+    try:
+        event = json.load(sys.stdin)
+    except ValueError:
+        return
+    if not isinstance(event, dict) or projects.hook_blocked(key, event):
+        return
+    cwd = os.getcwd()
+    if os.path.basename(key) != key or key in (".", ".."):
+        return
+    pdir = os.path.join(config.M, "projects", key) if key else None
+    out = disk.load(os.path.join(pdir, "inject.json"), {}) if pdir else {}
+    out = out or disk.load(config.GLOBAL, {})
+    out = context(out, pdir, cwd, event)
+    if out:
+        sys.stdout.write(json.dumps(out, ensure_ascii=False))
+
+
+def why(args):
+    """Look up the exact redacted records locally. Reading full evidence is an explicit user action."""
+    cwd = os.getcwd()
+    pdir = projects.project_dir(projects.repo_root(cwd), False)
+    item = context({}, pdir, cwd, inspect=True)
+    if not item:
+        return print("No current handoff here. It may be disabled, expired, dismissed or missing its source.")
+    facts = {p["id"] for p in item["proofs"] if isinstance(p, dict)}
+    if any(arg not in {"--dismiss", item["ref"], *facts} for arg in args):
+        return print("That handoff is no longer current here. Run nellie why for the latest one.")
+    entry = item["entry"]
+    if "--dismiss" in args:
+        with schedule.lock():
+            state = schedule.load()
+            current = state["sessions"].get(item["path"], {})
+            if current.get("handoff") != entry["handoff"]:
+                return print("The handoff changed. Run nellie why again.")
+            current["handoff"]["dismissed"] = True
+            config.save(config.STATE2, state)
+        return print("Dismissed this handoff for both clients. Its archive and memory are unchanged.")
+    print(item["block"])
+    print("\nLatest activity on this branch and checkout ·", _clean(memory.home(entry["handoff"]["tree"])))
+    print("Archive ·", _clean(memory.home(entry["archive"]), 512))
+    print("The checkpoint records HEAD at capture. It cannot certify the tested commit or a clean workspace.")
+    with open(entry["archive"], "rb") as f:
+        size = os.fstat(f.fileno()).st_size
+        count = sum(chunk.count(b"\n") for chunk in iter(lambda: f.read(65536), b""))
+        f.seek(-entry["handoff"]["size"], os.SEEK_END)
+        tail = f.read(evidence.TAIL)
+    if evidence.fingerprint(tail) != entry["handoff"]["hash"] or size != os.stat(entry["archive"]).st_size:
+        return print("Archive changed. Run nellie why again.")
+    for proof in item["proofs"]:
+        if isinstance(proof, dict):
+            print(f"  {proof['path']} [{proof['id']}]")
+        else:
+            offset, role, content, *position = proof
+            if position and position[0] > 400:
+                content = "…" + redact.redact(content)[position[0] - 160 :]
+            lineno = count - tail[-offset:].count(b"\n") + 1
+            print(f"  L{lineno} {role}: {_clean(content, 600)}")

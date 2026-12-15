@@ -59,6 +59,20 @@ python3 ~/.claude/plugins/marketplaces/nellie/nellie/nellie adopt
 
 Using OpenAI's Codex CLI? Nellie [runs there too](docs/REFERENCE.md#codex), into the same memory.
 
+## Carry on in either client
+
+Close Claude Code halfway through a fix. Start Codex in the same checkout and say “carry on”. With Nellie installed in both tools, the new session can see a short handoff after your rules. It works in either direction. For example, after someone touched the handler:
+
+```text
+Resume · fix/retries · Claude Code · 2026-12-15 14:01 · HEAD at capture 48bd1ce0 · nellie why h31a94c28bd
+Decision note [d12] · Use the event ID as the retry key.
+Proposed next [o13] · Fix the timeout in src/retry.py and rerun test_retry.
+Test output [T/R] · pytest test_retry.py → 1 failed, 2 passed
+Since capture · src/retry.py touched. Check the diff and rerun relevant tests.
+```
+
+Run [`nellie why`](#commands) locally for the redacted excerpts and line numbers behind the handoff. Correct the Markdown or use `nellie why --dismiss` to hide this handoff in both clients. [How Nellie selects and checks the evidence](docs/REFERENCE.md#carrying-on-across-clients).
+
 ## What You Get
 
 - 🧠 **Every session is captured.** Hooks save each turn as it happens. Nothing depends on Claude deciding something was worth saving.
@@ -103,7 +117,7 @@ Topics (topics/<slug>.md)
 - billing (3), dev-setup (2), rate-limiting (1)
 ```
 
-Your rules come first, then how to search, then what the agent can act on. The suggested searches stay inside `~/.nellie`. Claude Code can [approve scoped reads automatically](docs/REFERENCE.md#how-claude-reads-memory-without-permission-prompts). The [full example](docs/REFERENCE.md#what-the-next-session-sees) explains each part.
+Your rules come first, then any handoff for this checkout, then how to search, then what the agent can act on. The suggested searches stay inside `~/.nellie`. Claude Code can [approve scoped reads automatically](docs/REFERENCE.md#how-claude-reads-memory-without-permission-prompts). The [full example](docs/REFERENCE.md#what-the-next-session-sees) explains each part.
 
 ## Your Edits Stick
 
@@ -169,6 +183,8 @@ alias nellie='python3 ~/.claude/plugins/marketplaces/nellie/nellie/nellie'
 
 nellie status            # last success and error, any pause, what's pending, calls today
 nellie show              # the digest a new session in this folder would get
+nellie why               # inspect this checkout’s current handoff and the redacted evidence
+nellie why --dismiss     # hide this handoff in both clients, preserving the notes and archive
 nellie retry             # after fixing a cause: resume paused calls now
 nellie adopt             # bring in the sessions you've already had
 nellie projects          # every project Nellie knows and where it is

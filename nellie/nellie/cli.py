@@ -8,7 +8,7 @@ import signal
 import sys
 import time
 
-from nellie import capture, config, disk, edits, inject, jobs, pacing, projects, schedule, transcripts
+from nellie import capture, config, disk, edits, handoff, inject, jobs, pacing, projects, schedule, transcripts
 
 CAPTURE_TIMEOUT_S = 30  # SessionEnd's hook timeout is 15 s
 SYNC_CAPTURE_TIMEOUT_S = 10
@@ -154,7 +154,7 @@ def show():
             return print("memory refresh pending for this folder")
     f = os.path.join(pdir, "inject.json") if pdir else None
     print(
-        (disk.load(f, {}) if f else {})
+        handoff.context(disk.load(f, {}) if f else {}, pdir, os.getcwd())
         .get("hookSpecificOutput", {})
         .get("additionalContext", "no memory yet for this folder" + (f" ({f})" if f else ""))
     )
@@ -163,6 +163,7 @@ def show():
 USAGE = """usage: nellie <command>
   status     last success and error, pause, pending text, calls today
   show       the digest a new session in this folder would get
+  why        inspect this checkout’s handoff and sources [id] [--dismiss]
   retry      lift the pause and every back-off now
   adopt      archive recent sessions from before Nellie was installed (--hours N)
   projects   every project: live, orphan or ignored"""
@@ -175,6 +176,7 @@ def main():
         "status": status_cmd,
         "retry": retry,
         "show": show,
+        "why": lambda: handoff.why(sys.argv[2:]),
         "projects": projects_cmd,
         "adopt": lambda: adopt(float(sys.argv[sys.argv.index("--hours") + 1]) if "--hours" in sys.argv else None),
     }.get(sys.argv[1] if len(sys.argv) > 1 else "status")

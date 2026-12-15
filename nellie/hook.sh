@@ -75,7 +75,7 @@ if [ -x /usr/bin/xcode-select ]; then
 elif ! [ -x /usr/bin/python3 ]; then
   why='install Python 3.9 or later as /usr/bin/python3'
 fi
-# prompt, gate and allow: the interpreter itself, not the /usr/bin shim, with no site and with compiled stdlib kept in .pyc:
+# start, edit, prompt, gate and allow: the interpreter itself, not the /usr/bin shim, with no site and with compiled stdlib kept in .pyc:
 # Apple's Python ships no .pyc, so `import json` compiles json and re again every run (~35 ms) without it
 pyf=/usr/bin/python3
 for x in "$dev" /Library/Developer/CommandLineTools /Applications/Xcode.app/Contents/Developer; do
@@ -124,7 +124,7 @@ if [ "$1" = start ] && [ -z "$why" ]; then
     [ -n "$key" ] || lookup
   fi
   # A pending render that timed out leaves its marker for a retry. Never serve the stale digest in that case.
-  # No project digest (a temp folder, or a new one before its first): the rules and profile every folder gets
+  # Check the policy before printing any context. Resolve the handoff for this checkout only.
   if [ ! -f "$p/.needs-render" ]; then
     printf '%s' "$input" | "$pyf" -I -S -X pycache_prefix="$M/.pyc" "$D/nellie/__main__.py" start "$key" 2>>"$M/nellie.log"
   fi

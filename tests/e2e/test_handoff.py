@@ -1,0 +1,181 @@
+"""Both directions through real package and shell entry points. All homes, transcripts and model replies are fake."""
+
+import datetime as dt
+import json
+import os
+import re
+from pathlib import Path
+
+from harness import T, env, fresh_home, ledger_rows, nellie, run_hook, sessions, wait_for
+
+USER = "Use the event ID as the retry key."
+STEP = "Fix the timeout in src/retry.py and rerun test_retry."
+OUT = {
+    "ops": [
+        {"op": "add", "type": "decision", "topic": "billing", "text": USER, "quote": USER},
+        {"op": "add", "type": "open", "owner": "agent", "text": STEP, "quote": STEP},
+    ],
+    "session_line": "Investigated a timeout.",
+    "segment": "Stopped: retry failed",
+}
+
+
+def _story(name, codex=False, **opts):
+    home, repo = fresh_home("handoff-" + name)
+    repo = os.path.realpath(repo)
+    branch = Path(repo, ".git", "refs", "heads", "retry")
+    branch.parent.mkdir(parents=True)
+    branch.write_text("a" * 40 + "\n")
+    Path(repo, ".git", "HEAD").write_text("ref: refs/heads/retry\n")
+    src = Path(repo, "src", "retry.py")
+    src.parent.mkdir()
+    src.write_text("pass\n")
+    model = Path(home, "fake-model")
+    model.write_text(
+        "#!/usr/bin/python3 -I\nimport sys, json\nsys.stdin.read()\n"
+        f"reply = {OUT!r}\n"
+        "if '-o' in sys.argv:\n"
+        "    open(sys.argv[sys.argv.index('-o')+1], 'w').write(json.dumps(reply))\n"
+        "    print(json.dumps(dict(type='turn.completed', usage={})))\n"
+        "else:\n"
+        "    print(json.dumps(dict(structured_output=reply, usage={})))\n"
+    )
+    model.chmod(0o700)
+    e = dict(env(home=home, claude=str(model), **opts), NELLIE_CODEX_BIN=str(model))
+    sid = "12345678-source-" + name
+    stamp = dt.datetime.now(dt.timezone.utc).isoformat()
+    prompt = USER + " <private>do-not-print-me</private>"
+    result = "1 failed, 2 passed in 0.12s. TOOL-OUTPUT-LOCAL-ONLY"
+    answer = "I reproduced it.\nNext: " + STEP
+    if codex:
+        events = [
+            ("session_meta", {"id": sid, "cwd": repo, "git": {"branch": "retry"}}),
+            ("response_item", {"type": "message", "role": "user", "content": [{"text": prompt}]}),
+            (
+                "response_item",
+                {
+                    "type": "function_call",
+                    "name": "exec_command",
+                    "call_id": "x",
+                    "arguments": json.dumps({"cmd": "pytest test_retry.py"}),
+                },
+            ),
+            ("response_item", {"type": "function_call_output", "call_id": "x", "output": result}),
+            ("response_item", {"type": "message", "role": "assistant", "content": [{"text": answer}]}),
+        ]
+        rows = [dict(timestamp=stamp, type=k, payload=v) for k, v in events]
+    else:
+        events = [
+            ("user", prompt),
+            (
+                "assistant",
+                [{"type": "tool_use", "id": "x", "name": "Bash", "input": {"command": "pytest test_retry.py"}}],
+            ),
+            ("user", [{"type": "tool_result", "tool_use_id": "x", "content": result}]),
+            ("assistant", answer),
+        ]
+        rows = [
+            dict(timestamp=stamp, cwd=repo, gitBranch="retry", sessionId=sid, type=k, message={"content": v})
+            for k, v in events
+        ]
+    path = os.path.join(T, sid + ".jsonl")
+    Path(path).write_text("".join(json.dumps(r) + "\n" for r in rows))
+    ev = dict(session_id=sid, transcript_path=path, cwd=repo, hook_event_name="SessionEnd")
+    run_hook("end", ev, e, cwd=repo, wait=False)
+    assert wait_for(lambda: Path(home, ".nellie", "status.json").exists())
+    return home, repo, e, sessions(home)[path], src, branch
+
+
+def _start(repo, env, codex=False):
+    event = dict(
+        cwd=repo,
+        source="startup",
+        session_id="new-thread",
+        hook_event_name="SessionStart",
+        model="gpt-test" if codex else "claude-test",
+    )
+    raw = run_hook("start", event, env, cwd=repo, wait=False)
+    return json.loads(raw)["hookSpecificOutput"]["additionalContext"] if raw else ""
+
+
+def test_both_clients_receive_a_checked_handoff_and_can_see_why():
+    for codex in (False, True):
+        home, repo, e, entry, src, branch = _story(str(codex), codex=codex)
+        assert ledger_rows(home) == 1, entry
+        src.write_text("# edited but not committed\n")
+        branch.write_text("b" * 40 + "\n")
+        ctx = _start(repo, e, codex=not codex)
+        block = ctx.split("\n\n")[0]
+        assert block.startswith("Resume · retry · " + ("Codex" if codex else "Claude Code")), (entry, ctx)
+        assert USER in block and STEP in block and "1 failed, 2 passed" in block, (block, entry)
+        assert "HEAD at capture aaaaaaaa" in block and "HEAD → bbbbbbbb" in block and "src/retry.py touched" in block, (
+            block
+        )
+        assert "do-not-print-me" not in ctx and "TOOL-OUTPUT-LOCAL-ONLY" not in ctx
+        assert len(block) <= 620 and len(ctx) <= 5000 and ledger_rows(home) == 1
+        assert block in nellie("show", e=e, cwd=repo)
+        ref = re.search("nellie why (h[a-f0-9]+)", block)[1]
+        why = nellie("why " + ref, e=e, cwd=repo)
+        assert os.path.basename(entry["archive"]) in why and "topics/billing.md [d" in why, why
+        fact_id = re.search(r"Decision note \[(d\d+)\]", block)[1]
+        assert why == nellie("why " + fact_id, e=e, cwd=repo)
+        assert "TOOL-OUTPUT-LOCAL-ONLY" in why and "do-not-print-me" not in why
+        raw = Path(entry["archive"]).read_text().splitlines()
+        for number, role in re.findall(r"  L(\d+) ([UATR]):", why):
+            assert raw[int(number) - 1].startswith(role + ": "), why
+        assert "Dismissed" in nellie("why " + ref + " --dismiss", e=e, cwd=repo)
+        assert "Resume ·" not in _start(repo, e)
+        assert USER in Path(entry["archive"]).read_text()
+
+
+def test_edited_or_removed_evidence_cannot_revive_a_handoff():
+    _, repo, e, entry, _, _ = _story("correct")
+    page = Path(entry["archive"]).parent.parent / "topics" / "billing.md"
+    page.write_text(page.read_text().replace(USER, "Use a nonce instead."))
+    ctx = _start(repo, e)
+    assert "Pinned edit" in ctx and "Use a nonce instead." in ctx and USER not in ctx, ctx
+    page.write_text("# billing\n\n## Decisions\n")
+    assert "Resume ·" not in _start(repo, e)
+    _, repo, e, entry, _, _ = _story("erase")
+    path = Path(entry["archive"])
+    path.write_text(path.read_text().replace(USER, "X" * len(USER)))
+    assert "Resume ·" not in _start(repo, e)
+    path.unlink()
+    assert "Resume ·" not in _start(repo, e)
+
+
+def test_before_distillation_and_on_a_different_branch():
+    home, repo, e, entry, _, _ = _story("wait", daily_call_cap=0)
+    assert ledger_rows(home) == 0 and entry["distilled"] == 0
+    ctx = _start(repo, e)
+    assert "Summary pending" in ctx and "Agent report" in ctx and STEP in ctx, ctx
+    assert USER not in ctx and "1 failed, 2 passed" in ctx
+    assert "Resume ·" not in nellie("show", e=dict(e, CLAUDE_PLUGIN_OPTION_HANDOFF="off"), cwd=repo)
+    assert "Resume ·" not in nellie("why", e=dict(e, CLAUDE_PLUGIN_OPTION_EXCLUDE_PATHS=repo), cwd=repo)
+    Path(repo, ".git", "HEAD").write_text("ref: refs/heads/unrelated\n")
+    assert "Resume ·" not in _start(repo, e)
+
+
+def test_work_in_progress_is_local_to_this_branch_and_checkout():
+    _, repo, e, _, _, _ = _story("elsewhere")
+    Path(repo, ".git", "HEAD").write_text("ref: refs/heads/another\n")
+    ctx = _start(repo, e)
+    assert USER in ctx and STEP not in ctx and "Investigated a timeout" not in ctx and "Resume ·" not in ctx, ctx
+    # Same common repo, same branch name, a different physical worktree.
+    other = Path(repo).parent / "other-worktree"
+    gd = Path(repo, ".git", "worktrees", "other")
+    gd.mkdir(parents=True)
+    (gd / "commondir").write_text("../..\n")
+    (gd / "HEAD").write_text("ref: refs/heads/retry\n")
+    other.mkdir()
+    (other / ".git").write_text(f"gitdir: {gd}\n")
+    ctx = _start(str(other), e)
+    assert USER in ctx and STEP not in ctx and "Resume ·" not in ctx, ctx
+
+
+def test_archive_only_mode_and_path_exclusion():
+    home, repo, e, entry, src, _ = _story("archive-only", model="none")
+    ctx = _start(repo, e)
+    assert "Archive only" in ctx and "Summary pending" not in ctx and os.path.basename(entry["archive"]) in ctx, ctx
+    assert "Resume ·" not in nellie("why", e=dict(e, CLAUDE_PLUGIN_OPTION_EXCLUDE_PATHS=str(src.parent)), cwd=repo)
+    assert ledger_rows(home) == 0
