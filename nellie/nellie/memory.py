@@ -128,11 +128,11 @@ def rule_of(text):
 
 
 def rule_proof(text):
-    """A rules.md line's text -> (rule, [(quote, sid8)], [sid8 of every session that backed it], [tags])."""
+    """A rules.md line's text -> (rule, [(quote, session)], [ids of every session that backed it], [tags])."""
     rule, *parts = text.split(" · ")  # ponytail: a quote holding " · " splits; quotes are cut to plain words first
     quotes, sids, tags = [], [], []
     for x in parts:
-        m = re.fullmatch(r'"(.*)" \[([0-9a-z]{1,12})\]', x)
+        m = re.fullmatch(r'"(.*)" \[([0-9a-zA-Z_~-]{1,140})\]', x)
         if m:
             quotes.append((m.group(1), m.group(2)))
         elif x.startswith("sessions "):

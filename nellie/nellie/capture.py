@@ -33,9 +33,10 @@ def capture_session(
     what is captured by then as due, however short."""
     with schedule.lock():
         state = schedule.load()
-        if path not in state["sessions"] and transcripts.client_of(path) == "codex":
-            state["sessions"][path] = dict(archive.new_entry(sid, key), client="codex")
         e = state["sessions"].setdefault(path, archive.new_entry(sid, key))
+        # SessionStart can precede even the first complete record. Retry until we have captured something.
+        if not e["cap_offset"] and transcripts.client_of(path) == "codex":
+            e["client"] = "codex"
         if e.get("client") == "codex" and (codex := llm.find_codex()):  # for a job a Claude Code session starts
             state["codex_bin"] = codex
         newly = ended and not e["ended"]

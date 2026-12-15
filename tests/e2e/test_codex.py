@@ -189,3 +189,24 @@ def test_codex_manifest_and_hooks_file():
         assert h["command"] == '/bin/sh "${PLUGIN_ROOT}/hook.sh" %s || true' % mode and h["timeout"] <= (
             3 if mode == "end" else 5
         ), h
+
+
+def test_empty_first_read_and_parallel_codex_threads():
+    home, repo = fresh_home("codex-prefix")
+    ids = ("01abcd88-08ac-7000-8000-111111111111", "01abcd88-3eac-7000-8000-222222222222")
+    entries = []
+    for sid, word in zip(ids, ("alpha", "beta")):
+        name = "rollout-" + sid + ".jsonl"
+        log = os.path.join(T, name)
+        open(log, "w").close()
+        ev = {"session_id": sid, "transcript_path": log, "cwd": repo}
+        e = env(home=home, model="none")
+        run_hook("start", dict(ev, hook_event_name="SessionStart"), e, cwd=repo)
+        assert sessions(home)[log]["cap_offset"] == 0
+        codex_log(name, sid, word, repo)
+        run_hook("end", dict(ev, hook_event_name="SessionEnd"), e, cwd=repo)
+        entries.append(sessions(home)[log])
+    a, b = entries
+    assert a["client"] == b["client"] == "codex" and a["archive"] != b["archive"]
+    assert "alpha" in open(a["archive"]).read() and "beta" not in open(a["archive"]).read()
+    assert "beta" in open(b["archive"]).read() and "alpha" not in open(b["archive"]).read()

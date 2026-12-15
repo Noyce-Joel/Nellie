@@ -50,7 +50,7 @@ def rules_text(store, here):
 
 def commit(store, ops, lines, today, here):
     """Apply a session's rule ops; this code, not the model, decides what is shown. `lines`:
-    {sid8: (project key, [the user's lines])}. `here` ((key, path)) is the session's own project: its adds land there.
+    {session reference: (project key, [the user's lines])}. `here` ((key, path)) is the session's own project: its adds land there.
     1 a quote counts only if it is 3+ words found in a line of the session it names;
     2 a rule about communication is active with quotes from 2+ sessions. Any rule is active on a line that holds a
       standing marker ("told", if the model also said so), or when a session's model calls it told
@@ -142,7 +142,7 @@ def _apply_rules(files, locked, ops, lines, today, here, floor=0, tombs=None):
     for op in ops:
         good = []  # gate 1
         for x in op.get("quotes") or []:
-            sid, quote = str(x.get("session") or "")[:8], " ".join(str(x.get("quote") or "").split())
+            sid, quote = str(x.get("session") or ""), " ".join(str(x.get("quote") or "").split())
             key, mine = lines.get(sid, (None, []))
             line = next((u for u in mine if quote in u), None) if len(quote.split()) >= 3 else None
             if line is not None and (sid, quote) not in [g[:2] for g in good]:
@@ -200,6 +200,10 @@ def _apply_rules(files, locked, ops, lines, today, here, floor=0, tombs=None):
             files[k]["facts"].remove(f)
         else:  # a touch, or an add of a rule that is already there
             rule, quotes, sids, tags = memory.rule_proof(f["text"])
+            # An old short proof could be this same session. Do not count both as independent evidence.
+            legacy = {g[0].split("-", 1)[1][:8] for g in good if g[0].startswith(("claude-", "codex-"))}
+            quotes = [q for q in quotes if q[1] not in legacy]
+            sids = [s for s in sids if s not in legacy]
             quotes += [g[:2][::-1] for g in good if g[:2][::-1] not in quotes]
             sids = list(dict.fromkeys(sids + [g[0] for g in good]))
             place(k, f, rule, quotes, sids, tags, {g[2] for g in good})

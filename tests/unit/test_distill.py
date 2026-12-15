@@ -57,7 +57,7 @@ def test_process_with_fake_claude():
     assert FAKE_KEY not in sent, "payload is redacted"
     assert "ship PR" in json.load(open(os.path.join(d, "p", "inject.json")))["hookSpecificOutput"]["additionalContext"]
     assert open(lp).read().count("\n") == 1
-    arc = os.path.join(d, "p", "sessions", "2026-11-04-s1.md")
+    arc = os.path.join(d, "p", "sessions", "2026-11-04-claude-s1.md")
     txt = open(arc).read()
     assert "## Card\nStatus: built core\n- " in txt and "\n  Did: built core\n  Keywords: core, library" in txt, txt
     assert FAKE_KEY not in txt and stat.S_IMODE(os.stat(arc).st_mode) == 0o600
@@ -77,7 +77,7 @@ def test_process_with_fake_claude():
     assert "U: one more thing" in resumed, "a short tail with a prompt is distilled"
     assert "build the core library" not in resumed, "text already distilled is not sent again"
     assert "[s1]" not in open(mp).read() and open(lp).read().count("\n") == 2, "the session's line is its archive's"
-    assert os.listdir(os.path.dirname(arc)) == ["2026-11-04-s1.md"]
+    assert os.listdir(os.path.dirname(arc)) == ["2026-11-04-claude-s1.md"]
 
 
 def test_each_call_commits_and_a_retry_resumes_after_it():

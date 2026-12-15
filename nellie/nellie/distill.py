@@ -229,6 +229,8 @@ def commit(
                 o = {"op": "delete", "id": f["id"], "moved": moved[to][-1]["text"]}
         todo.setdefault(p, []).append(o)
     if entry.get("archive") and os.path.exists(entry["archive"]):  # first: if it fails, the memory files are untouched
+        if not archive.owns(entry, entry["archive"]):
+            raise ValueError("archive does not belong to this session")
         head, card, conv = archive.split_archive(disk.read(entry["archive"]))
         lines = [x for x in card.rstrip("\n").split("\n") if x and not x.startswith("Status: ")] if card.strip() else []
         status = memory.clip_words(line, SESSION_WORDS)
@@ -238,7 +240,7 @@ def commit(
         disk.atomic_write(entry["archive"], archive.archive_text(archive.header(entry, head), lines, conv))
     res = [(0, len(about) + len(both))]
     if rops and store and text != "<consolidate/>":
-        sid, here = archive.sid8(entry), (os.path.basename(pdir), os.path.join(pdir, disk.RULES_MD))
+        sid, here = archive.session_ref(entry), (os.path.basename(pdir), os.path.join(pdir, disk.RULES_MD))
         res.append(
             rules.commit(
                 store,
@@ -309,7 +311,8 @@ def prepare(entry, memory_path, project="", reviewed=None, store=None, status=No
         sent = fit if not sent or size[sent[0]] <= archive.CHUNK_CHARS else sent[:1]
     snap_md = disk.read(memory_path) or memory.render(memory.empty(project or entry.get("cwd") or ""))
     prev = re.search(
-        r"(?m)^Status: (.+)$", archive.split_archive(disk.read(entry.get("archive")))[1]
+        r"(?m)^Status: (.+)$",
+        archive.split_archive(disk.read(entry["archive"]))[1] if archive.owns(entry, entry.get("archive")) else "",
     )  # this session so far
     prev, shown = prev.group(1) if prev else "", memory.parse(snap_md)
     for f in shown["facts"] if status else []:  # what GitHub says of each open line's PRs: the model sees it, the

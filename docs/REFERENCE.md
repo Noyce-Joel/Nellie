@@ -172,11 +172,13 @@ Each job does one bounded thing and exits, and only one job at a time makes mode
     ├── topics/<slug>.md          decisions and gotchas, one page per topic
     ├── forgotten.md              this project's lines you deleted (never loaded)
     ├── trash.md                  lines Nellie dropped or rewrote, verbatim (never loaded)
-    ├── sessions/<date>-<id>.md   one per session: summary card + redacted conversation (U: you, A: Claude)
+    ├── sessions/<date>-<client>-<id>.md  one per session, with a summary card and redacted conversation
     ├── recall.tsv, recall.json   what the edit and prompt hooks match (generated)
     ├── gates.tsv                 the ask/deny patterns of your rules, global and here (generated)
     └── inject.json               the digest the next session starts with
 ```
+
+New archives and rule quotes identify the client and full session ID. IDs that cannot safely go in filenames are hashed. Recent sessions still show short labels, which can repeat. Older archives keep their names when their headers match the full session ID. Nellie leaves ambiguous files on disk and cannot untangle threads already mixed in an old file.
 
 Bookkeeping sits beside them: `recall/<session id>` (which facts a session was shown, deleted a week after its last use), `.pyc/` (compiled standard library, so hooks start faster), `gh.json` (pull request states), `state.v2.json` (how far each session has been archived; don't delete it, or every session is archived and distilled again from the start), `status.json`, `ledger.tsv` (every model call and its tokens, kept 90 days) and `nellie.log` (its last 1 MB).
 

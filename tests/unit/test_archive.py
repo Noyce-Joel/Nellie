@@ -263,3 +263,52 @@ def test_each_subagent_final_report_is_kept_redacted_and_bounded():
         e = captured_entry(d, lines)
         text, _, _, user = archive.pending_text(e)
         assert "S: handback: race in jobs.py:48" in text and "S: sync: tests pass" in text and not user, text
+
+
+def test_simultaneous_threads_have_independent_text_cards_and_proof():
+    from nellie import digest, disk, memory
+
+    d = tempfile.mkdtemp()
+    mp = os.path.join(d, "p", "memory.md")
+    ids = ("01abcd88-08ac-7000-8000-111111111111", "01abcd88-3eac-7000-8000-222222222222")
+    quote = "please explain in plain language"
+    entries = []
+    for sid, word in zip(ids, ("alpha", "beta")):
+        e = captured_entry(d, [rec("user", f"{quote} {word}")], sid)
+        entries.append(e)
+        op = dict(op="add", type="rule", text="Explain in plain language.", kind="communication", quote=quote)
+        distill.commit(e, mp, {"ops": [op], "session_line": word}, disk.read(mp), store=d)
+    a, b = entries
+    assert a["archive"] != b["archive"]
+    assert "beta" not in disk.read(a["archive"]) and "alpha" not in disk.read(b["archive"])
+    assert archive.heal(a) is None
+    live = digest._session_lines({"sessions": digest.archive_sessions(os.path.dirname(mp))}, [a], 1794010000)
+    assert "alpha · active" in live[0] and "beta" in live[1], live
+    proof = memory.parse(disk.read(os.path.join(d, "rules.md")))["facts"][0]["text"]
+    assert memory.rule_proof(proof)[2] == [archive.session_ref(x) for x in entries]
+    # An old state pointer left over from a collision must not expose the other thread's text or status.
+    a.update(archive=b["archive"], distilled=0)
+    assert not archive.pending_text(a)[0] and not distill.prepare(a, mp)["prev"]
+    archive.heal(a)
+    assert not a["archive"] and not a["conv_len"]
+
+
+def test_verified_legacy_file_resumes_without_reuse_by_its_neighbour():
+    from nellie import disk
+
+    d = tempfile.mkdtemp()
+    sd = os.path.join(d, "sessions")
+    os.makedirs(sd)
+    a = archive.new_entry("12345678-abcdef", "k")
+    b = archive.new_entry("12345678-feedbeef", "k")
+    legacy = os.path.join(sd, "2026-10-04-12345678.md")
+    old_head = "# Session 2026-10-04 09:30–11:00 UTC · branch main · " + a["sid"]
+    disk.atomic_write(legacy, archive.archive_text(old_head, ["Status: previous"], "U: before\n"))
+    for i, e in enumerate((b, a)):
+        archive.capture_commit(e, f"U: after {i}", 10, {}, sd)
+    assert a["archive"] == legacy and b["archive"] != legacy
+    assert archive.pending_text(a)[0] == "U: after 1" and archive.pending_text(b)[0] == "U: after 0"
+    assert open(legacy).readline().strip() == old_head
+    unusual = archive.new_entry("../../outside/\n## Card", "k")
+    archive.capture_commit(unusual, "U: weird", 10, {}, sd)
+    assert os.path.dirname(unusual["archive"]) == sd and archive.pending_text(unusual)[0] == "U: weird"
