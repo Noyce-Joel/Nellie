@@ -12,7 +12,7 @@ import sys
 import time
 from collections import Counter
 
-from nellie import config, disk
+from nellie import config, disk, projects, redact
 
 MAX_ITEMS, MAX_BYTES, ITEM_BYTES = 3, 600, 165
 EDIT_HEAD = "Notes from past sessions that name this file (Nellie). Check them before you edit it:"
@@ -162,7 +162,7 @@ def build(pdir, root, facts):
     then open work, newest first) and recall.json (identifiers -> facts, for prompt()), from open work, decisions and
     gotchas: never an overview line. Old sessions' recall/ files go."""
     facts = sorted(
-        (f for f in facts if f["type"] in ("open", "decision", "gotcha")),
+        (dict(f, text=redact.redact(f["text"])) for f in facts if f["type"] in ("open", "decision", "gotcha")),
         key=lambda f: (f["type"] == "open", -int(f["date"].replace("-", ""))),
     )
     try:
@@ -196,9 +196,12 @@ def prompt(key):
     try:
         ev = json.load(sys.stdin)
         sid = str(ev.get("session_id") or "")
-        if not key or not re.fullmatch(r"[\w-]+", sid) or config.disabled():
+        if not key or not re.fullmatch(r"[\w-]+", sid) or projects.hook_blocked(key, ev):
             return
-        with open(os.path.join(config.M, "projects", key, "recall.json"), encoding="utf-8") as f:
+        index = os.path.join(config.M, "projects", key, "recall.json")
+        if os.path.getmtime(index) < os.path.getmtime(__file__):  # never show indexes built before redaction
+            return
+        with open(index, encoding="utf-8") as f:
             idx = json.load(f)
         state = os.path.join(config.M, "recall", sid)
         seen = set(disk.read(state).split())
@@ -239,11 +242,12 @@ def gates(path, rules):
     only an active rule you typed or edited (pinned), never a candidate or a line Nellie wrote. None: no file, so
     hook.sh starts no Python before a Bash call."""
     rows = [
-        (d, " ".join(pat.split()), f"Nellie rule {f['id']}: " + f["text"].split(" · ")[0])
+        (d, " ".join(pat.split()), f"Nellie rule {f['id']}: " + text.split(" · ")[0])
         for _, m in rules
         for f in m["facts"]
         if f["type"] == "rule" and f.get("pin")
-        for d, pat in GATE.findall(f["text"])
+        for text in [redact.redact(f["text"])]
+        for d, pat in GATE.findall(text)
         if pat.split()
     ]
     rows = [f"{d}\t{pat}\t{json.dumps(why, ensure_ascii=False)[1:-1]}\n" for d, pat, why in rows]
@@ -291,7 +295,11 @@ def gate(path):
     """PreToolUse on Bash: the first deny, else ask, whose words run in a simple command of the call, with its rule as
     the reason. Nothing for no match or a bad payload, so the next check (the read approval) or Claude Code decides."""
     try:
-        cmd = json.load(sys.stdin)["tool_input"]["command"]
+        ev = json.load(sys.stdin)
+        cmd = ev["tool_input"]["command"]
+        key = os.path.basename(os.path.dirname(path)) if os.path.dirname(path) != config.M else None
+        if projects.hook_blocked(key, ev):
+            return
         with open(path, encoding="utf-8") as f:
             rows = [x.split("\t", 2) for x in f.read().splitlines()]
         hit = sorted((d != "deny", why) for d, pat, why in rows if matches(cmd, pat.split()))
@@ -303,7 +311,7 @@ def gate(path):
                         "hookSpecificOutput": {
                             "hookEventName": "PreToolUse",
                             "permissionDecision": d,
-                            "permissionDecisionReason": why,
+                            "permissionDecisionReason": redact.redact(why),
                         }
                     }
                 )

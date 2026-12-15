@@ -30,6 +30,8 @@ def consolidate(bins, client, status, made, seen):
         try:
             with schedule.lock():
                 state, now, model, claude = schedule.load(), time.time(), config.opt("model", "haiku"), bins[client]
+                if projects.blocked(k, state=state):
+                    continue
                 st = state.setdefault("consolidated", {}).setdefault(k, {})
                 if "at" not in st and not re.search(r"(?m)^- \[[dg]\d", disk.read(mp)):
                     st["at"] = now  # nothing from an older version to file: the wait starts now
@@ -57,6 +59,8 @@ def consolidate(bins, client, status, made, seen):
                     facts=github.repo_facts(here[k]) if k in here else "",
                 )
                 prep["client"] = client
+            if projects.blocked(k, state=state):
+                continue
             stage = "call"
             made += 1
             out, res = distill.call(
@@ -65,6 +69,9 @@ def consolidate(bins, client, status, made, seen):
             stage = "commit"
             with schedule.lock():
                 state = schedule.load()
+                if projects.blocked(k, state=state):
+                    llm.log_call(config.LEDGER, {"sid": "consolidate:" + k}, res, prep, 0, 0, "excluded")
+                    continue
                 old = _slugs(mp)
                 applied, rejected = distill.commit(
                     {"distilled": 0},

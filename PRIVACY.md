@@ -14,7 +14,8 @@ until you delete them or set `archive_days`. Uninstalling leaves `~/.nellie`; de
 
 - **Model calls.** Redacted conversation text and the memory being updated go to the model through the `claude` CLI
   (or `codex` for Codex sessions) on the login or provider it already uses. That provider's own terms and privacy
-  policy apply. Set `model` to `none` to send nothing.
+  policy apply. Set `model` to `none` to stop these background model calls. Hooks can still show saved notes to
+  your agent, and GitHub checks still run.
 - **GitHub.** If the `gh` CLI is installed, Nellie asks it about the pull requests your open-work notes name. That
   sends the repository name and pull request number to GitHub under your gh login.
 
@@ -24,7 +25,13 @@ Nothing is sent to the author of Nellie or to any other party.
 
 Keys, tokens, passwords and email addresses are redacted by their shape before anything is stored or sent. Shape
 matching can miss a secret that doesn't look like one, and it doesn't remove names. Text inside
-`<private>…</private>` is dropped, and folders in `exclude_paths` are never stored or sent.
+`<private>…</private>` is dropped from captured turns, reminders and model input. Handwritten files remain on disk.
+
+Sessions started in `exclude_paths` are skipped. Excluding a project root also pauses its existing shared memory
+across known clones and worktrees, including cached reminders, pending summaries, weekly reviews and GitHub
+checks. Exclusions from either client's settings apply. This leaves existing files in place. It cannot recall
+a request already sent to a provider, remove earlier facts from shared files or prevent access through other tools.
+Removing the exclusion can resume pending work.
 
 ## Contact
 

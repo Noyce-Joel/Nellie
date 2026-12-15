@@ -6,7 +6,7 @@ import re
 import shlex
 import sys
 
-from nellie import config
+from nellie import config, projects
 
 READ_ONLY = {"grep", "egrep", "fgrep", "find", "ls", "cat", "head", "tail", "wc"}
 FIND_ACTS = {"-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls", "-files0-from"}
@@ -21,6 +21,7 @@ def allow():
     folder is inside (sessions/*.md). Anything else gets no answer, so Claude Code's own rules decide, and your deny
     rules still win."""
     base = os.path.realpath(config.M)
+    exclusions = projects.excluded()
 
     def inside(p, glob=False, cwd=None):  # absolute or ~/, or relative to a cwd known to be inside (after a cd)
         if cwd and not p.startswith(("/", "~")):
@@ -29,6 +30,10 @@ def allow():
         if glob and any(ch in tail for ch in "*?[") and ".." not in p.split("/"):  # what a glob matches is in head
             p = head  # ponytail: a planted symlink it matches is the open symlink gap, as for grep -R and find -L
         real = os.path.realpath(os.path.expanduser(p))
+        if exclusions:
+            rel = os.path.relpath(real, base).split(os.sep)
+            if rel in (["."], ["projects"]) or rel[0] == "projects" and projects.blocked(rel[1]):
+                return False  # a broad store read may include excluded memory
         return (
             p.startswith(("/", "~/"))
             and not any(ch in p for ch in "*?[")
@@ -150,7 +155,7 @@ def allow():
             if ev["tool_name"] == "Read"
             else ev["tool_name"] == "Bash" and reads_all(ti["command"])
         )
-        if ok and not config.disabled():
+        if ok and not projects.hook_blocked(None, ev):
             print(
                 json.dumps(
                     {

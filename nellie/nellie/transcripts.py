@@ -75,7 +75,15 @@ def _codex(r):
     kind = p.get("type")
     if t in ("session_meta", "turn_context"):
         git = p.get("git") if isinstance(p.get("git"), dict) else {}
-        return [dict(base, type="codex", cwd=p.get("cwd"), gitBranch=git.get("branch"), sessionId=p.get("id"))]
+        return [
+            dict(
+                base,
+                type="codex",
+                cwd=p.get("cwd"),
+                gitBranch=git.get("branch"),
+                sessionId=p.get("id") if t == "session_meta" else None,
+            )
+        ]
     if t != "response_item":
         return []
     if kind == "message" and p.get("role") in ("user", "assistant"):
@@ -111,8 +119,9 @@ def _codex(r):
     return []
 
 
-def records(lines):
-    """Each line's JSON object; a Codex session-log line (it has a `payload`) as Claude Code-shaped records."""
+def records(lines, context=None):
+    """Codex messages inherit their session and turn folder from separate records, even across capture slices."""
+    context = {} if context is None else context
     for line in lines:
         try:
             r = json.loads(line)
@@ -120,7 +129,15 @@ def records(lines):
             continue
         if isinstance(r, dict) and isinstance(r.get("payload"), dict) and "sessionId" not in r:
             try:
-                yield from _codex(r)
+                for item in _codex(r):
+                    if item["type"] == "codex":
+                        if item.get("sessionId"):
+                            context.clear()
+                            context["sessionId"] = item["sessionId"]
+                        if isinstance(item.get("cwd"), str) and item["cwd"]:
+                            context.pop("excluded", None)
+                            context["cwd"] = item["cwd"]
+                    yield {**item, **context}
             except Exception:  # noqa: BLE001 - malformed record: drop it, keep the rest
                 continue
         elif isinstance(r, dict):
@@ -145,7 +162,12 @@ def _own(r, sid, excludes):
     if sid and r.get("sessionId") and r["sessionId"] != sid:
         return False
     cwd = r.get("cwd")
-    return not (excludes and isinstance(cwd, str) and under(cwd, excludes))
+    return not (
+        r.get("excluded")
+        or excludes
+        and isinstance(cwd, str)
+        and ("\0" in cwd or under(os.path.realpath(cwd), excludes))
+    )
 
 
 SUBAGENT_CHARS = 12000  # a subagent's final report: 94% of 900 real ones (14 days) fit whole; the longest run to 39k
@@ -197,14 +219,14 @@ def _shrink_record(r, results):
     return out
 
 
-def shrink(lines, results=0, sid=None, excludes=()):
+def shrink(lines, results=0, sid=None, excludes=(), context=None):
     """Transcript JSONL lines -> redacted 'U:/A:/T:/E:/S:' entries, one per line plus indented continuations. S: is a
     subagent's final report (_report). Drops thinking, tool output, meta, sidechains (a subagent's own transcript), and
     records that aren't this session's own (_own). results > 0 also keeps
     each successful tool result as 'R:', cut to that many chars (the archive's copy). A record that can't be read is
     skipped, so one bad line never stalls a session."""
     out = []
-    for r in records(lines):
+    for r in records(lines, context):
         if r.get("type") not in ("user", "assistant") or r.get("isSidechain") or r.get("isCompactSummary"):
             continue
         if not _own(r, sid, excludes):
@@ -220,10 +242,12 @@ def shrink(lines, results=0, sid=None, excludes=()):
     return "\n".join(out)
 
 
-def session_meta(lines, sid=None, excludes=()):
+def session_meta(lines, sid=None, excludes=(), context=None):
     """cwd, branch, session id, first/last timestamp of the session's own main thread, outside excluded folders."""
     meta = {}
-    for r in records(lines):  # ISO timestamps only: another value would date facts and name files (and raise there)
+    for r in records(
+        lines, context
+    ):  # ISO timestamps only: another value would date facts and name files (and raise there)
         if r.get("isSidechain") or not local(r.get("timestamp")) or not _own(r, sid, excludes):
             continue
         meta.setdefault("started", r["timestamp"])

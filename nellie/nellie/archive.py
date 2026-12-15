@@ -169,11 +169,19 @@ def capture_text(entry, transcript, excludes=(), limit=None):
     sid = entry.get("sid") or next(
         (r["sessionId"] for r in transcripts.records(reversed(lines)) if r.get("sessionId")), None
     )
-    meta = transcripts.session_meta(lines, sid, excludes)
+    context = dict(entry.get("codex_context", {}))
+    meta = transcripts.session_meta(lines, sid, excludes, dict(context))
     meta["session_id"] = sid or "log-" + hashlib.sha256(os.fsencode(transcript)).hexdigest()
     if not entry["cap_offset"] and transcripts.client_of(transcript) == "codex":
         meta["client"] = "codex"
-    return transcripts.shrink(lines, ARCHIVE_RESULT_CHARS, sid, excludes), off, meta
+    text = transcripts.shrink(lines, ARCHIVE_RESULT_CHARS, sid, excludes, context)
+    if context:
+        # Never persist an excluded folder's name. Keep skipping until Codex supplies a new turn context.
+        if not transcripts._own(context, None, excludes):
+            context.pop("cwd", None)
+            context["excluded"] = True
+        meta["codex_context"] = context
+    return text, off, meta
 
 
 def capture_commit(entry, text, off, meta, sessions_dir):
@@ -183,6 +191,8 @@ def capture_commit(entry, text, off, meta, sessions_dir):
     entry["sid"] = entry.get("sid") or meta.get("session_id")
     if meta.get("client"):
         entry["client"] = meta["client"]
+    if meta.get("codex_context"):
+        entry["codex_context"] = meta["codex_context"]
     entry["cwd"] = entry.get("cwd") or meta.get("cwd")
     entry["last_cwd"] = meta.get("cwd") or entry.get("last_cwd")  # a worktree it cd'd into: its files are found
     entry["started"] = entry.get("started") or meta.get("started")

@@ -256,3 +256,15 @@ def test_allow_approves_only_reads_inside_memory():
     assert json.loads(out or "null") == yes, ("hook.sh prints the answer", out)
     time.sleep(1)
     assert "state.v2.json" not in os.listdir(mem), "a permission check starts no job"
+
+
+def test_excluded_memory_reads_are_left_to_the_host():
+    home, private, public = (os.path.realpath(os.path.join(T, x)) for x in ("allow-scope", "private", "public"))
+    mem = os.path.join(home, ".nellie")
+    os.makedirs(mem)
+    with open(os.path.join(mem, "paths.tsv"), "w") as f:
+        f.write(f"{private}\tprivate\n{public}\tpublic\n")
+    e = env(home=home, exclude_paths=private)
+    for read in ("private/memory.md", "public/memory.md", ""):
+        ev = {"tool_name": "Read", "tool_input": {"file_path": f"~/.nellie/projects/{read}"}}
+        assert bool(nellie("allow", json.dumps(ev), e, cwd=home)) == read.startswith("public/"), read

@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import time
 
-from nellie import config, disk, distill, memory, projects, schedule
+from nellie import config, disk, distill, memory, projects, redact, schedule
 
 REF_RUNS = 10  # gh/git runs a job makes for the PRs and commits open work names (ref_check); a render makes none
 MANIFESTS = (
@@ -43,6 +43,7 @@ def pr_status(root, mine, runs=0):
     only) for every render, and a distill's view of its open lines. The function it
     returns also has .closed(line): the latest close date if every PR the line names has merged or closed, else
     None (the closing rule, c.expire); and .left: [runs it may still make]."""
+    project = next((e.get("key") for e in mine.values()), None)
     rm = projects.repos(root, [x for e in mine.values() for x in (e.get("start"), e.get("last_cwd")) if x])
     if not rm:
         return None
@@ -76,7 +77,7 @@ def pr_status(root, mine, runs=0):
             hit = None
         elif hit[0] not in ("OPEN", "unpushed") or time.time() - hit[2] < 1800:
             return hit
-        if left[0] <= 0 or not argv[0] or not os.access(argv[0], os.X_OK):
+        if left[0] <= 0 or not argv[0] or not os.access(argv[0], os.X_OK) or projects.blocked(project, root):
             return hit
         left[0] -= 1
         try:
@@ -109,6 +110,7 @@ def pr_status(root, mine, runs=0):
     name_re = re.compile(rf"(?<![\w.-])({alts})(?![\w.-])", re.I)
 
     def look(line):
+        line = redact.redact(line)
         out, first, hits = [], None, [(x.end(), names[x.group(1).lower()]) for x in name_re.finditer(line)]
         prs = []  # each PR the line names: its [state, date, checked], or None if it can't be resolved or asked
         for m in PR_REF.finditer(line):
@@ -166,7 +168,10 @@ def ref_check(state, seen):
     left, today, done = REF_RUNS, disk.utc_today(), []
     for mp in sorted(disk.store_glob(config.M, "memory.md"), key=lambda f: disk.stat(f) or (0,), reverse=True):
         with contextlib.suppress(OSError, ValueError):
-            mine = {p: e for p, e in state["sessions"].items() if e.get("key") == os.path.basename(os.path.dirname(mp))}
+            key = os.path.basename(os.path.dirname(mp))
+            if projects.blocked(key, state=state):
+                continue
+            mine = {p: e for p, e in state["sessions"].items() if e.get("key") == key}
             opens = [f["text"] for f in memory.parse(disk.read(mp))["facts"] if f["type"] == "open"]
             st = pr_status(projects.root_of(next(iter(mine.values()))), mine, left) if mine and opens else None
             if st:
@@ -177,7 +182,9 @@ def ref_check(state, seen):
     with schedule.lock():
         for mp, root, st in done:
             with contextlib.suppress(OSError, ValueError):
-                if distill.close_open(mp, st.closed, today):
+                if not projects.blocked(
+                    os.path.basename(os.path.dirname(mp)), root, state=state
+                ) and distill.close_open(mp, st.closed, today):
                     seen.add((os.path.dirname(mp), root))
 
 

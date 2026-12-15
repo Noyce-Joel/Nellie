@@ -226,3 +226,57 @@ def test_exclude_paths_ignores_letter_case_where_the_disk_does():
     )
     settle(HOME)
     assert not os.path.exists(os.path.join(M, "state.v2.json")) or t not in sessions(), "never registered"
+
+
+def test_exclusion_blocks_top_up_weekly_processing_and_github_checks():
+    out = drive(r"""
+        log = cfake([])
+        r = repo("shop")
+        open(os.path.join(r, ".git", "config"), "w").write('[remote "origin"]\nurl = https://github.com/acme/shop.git\n')
+        t = transcript("shop.jsonl", "thread", r, "old entry", age_s=3600)
+        pd = register(t, "thread", r, ended=True)
+        prior = ses(t)["cap_offset"]
+        transcript("shop.jsonl", "thread", r, "new entry", age_s=3600)
+        unfiled(r, "## Decisions\n- [d1] 2026-11-01 · private fact\n## Open work\n- [o2] 2026-11-01 · Agent: Check shop PR #99\n")
+        gh = os.path.join(W, "gh")
+        open(gh, "w").write("#!/bin/sh\necho called >> '" + gh + ".calls'\n")
+        os.chmod(gh, 0o700)
+        os.environ["NELLIE_GH_BIN"] = gh
+        os.environ["CLAUDE_PLUGIN_OPTION_EXCLUDE_PATHS"] = r
+        nellie.jobs.run_distills()
+        assert ses(t)["cap_offset"] == prior and ses(t)["distilled"] == 0
+        assert not os.path.exists(log) and not os.path.exists(gh + ".calls") and not sids()
+        del os.environ["CLAUDE_PLUGIN_OPTION_EXCLUDE_PATHS"]
+        nellie.jobs.run_distills()
+        print(json.dumps({"gh": os.path.exists(gh + ".calls"), "calls": sids(), "sent": nellie.disk.read(log)}))
+    """)
+    assert out["gh"] and "private fact" in out["sent"] and "thread" in out["calls"], out
+
+
+def test_exclusion_between_preparation_and_call_or_commit_is_respected():
+    out = drive(r"""
+        r = repo("moving")
+        t = transcript("t.jsonl", "thread", r, "text waiting " * 80, age_s=3600)
+        pd = register(t, "thread", r, ended=True)
+        real = nellie.distill.prepare
+        calls = []
+        def exclude():
+            with open(os.path.join(nellie.config.M, "options.json"), "w") as f:
+                json.dump({"exclude_paths": [r]}, f)
+        def prepare(*a, **kw):
+            result = real(*a, **kw)
+            exclude()
+            return result
+        def call(*a, **kw):
+            calls.append("sent")
+            exclude()
+            return {"ops": [{"op":"add","type":"open","text":"never commit"}]}, {}
+        nellie.distill.prepare, nellie.distill.call = prepare, call
+        nellie.jobs.run_distills()
+        assert not calls
+        os.unlink(os.path.join(nellie.config.M, "options.json"))
+        nellie.distill.prepare = real
+        nellie.jobs.run_distills()
+        print(json.dumps({"calls": calls, "distilled": ses(t)["distilled"], "file": os.path.exists(os.path.join(pd, "memory.md"))}))
+    """)
+    assert out == {"calls": ["sent"], "distilled": 0, "file": False}, out

@@ -312,3 +312,38 @@ def test_verified_legacy_file_resumes_without_reuse_by_its_neighbour():
     unusual = archive.new_entry("../../outside/\n## Card", "k")
     archive.capture_commit(unusual, "U: weird", 10, {}, sd)
     assert os.path.dirname(unusual["archive"]) == sd and archive.pending_text(unusual)[0] == "U: weird"
+
+
+def test_codex_cwd_and_session_ownership_follow_messages_across_captures():
+    d = os.path.realpath(tempfile.mkdtemp())
+    sd, log = os.path.join(d, "sessions"), os.path.join(d, "rollout.jsonl")
+    entry = archive.new_entry("thread-a", "k")
+    allowed, private = os.path.join(d, "repo"), os.path.join(d, "repo", "excluded")
+    os.makedirs(private)
+    alias = os.path.join(d, "alias")
+    os.symlink(private, alias)
+
+    def line(kind, **payload):
+        return json.dumps(dict(type=kind, timestamp="2026-12-01T10:15:00Z", payload=payload))
+
+    def user(text):
+        return line("response_item", type="message", role="user", content=[{"text": text}])
+
+    turns = [
+        line("session_meta", id="parent", cwd=allowed),
+        user("copied prompt"),
+        line("session_meta", id="thread-a", cwd=allowed),
+        user("before"),
+        line("turn_context", cwd=alias, git={"branch": "hidden-branch"}),
+        user("secret"),
+        line("response_item", type="function_call_output", output="secret output"),
+        line("turn_context", cwd=allowed),
+        user("after"),
+    ]
+    assert transcripts.shrink(turns, sid="thread-a", excludes=[private]) == "U: before\nU: after"
+    for record in turns:
+        with open(log, "a") as f:
+            f.write(record + "\n")
+        capture(entry, log, sd, excludes=[private])
+        assert "hidden-branch" not in str(entry) and alias not in str(entry)
+    assert archive.split_archive(open(entry["archive"]).read())[2] == "U: before\nU: after\n"

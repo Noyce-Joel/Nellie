@@ -1,5 +1,5 @@
 #!/bin/sh
-# Nellie hooks. Hot path: POSIX sh builtins, one cat (start: one find too); only `start`, `allow`, `edit` and
+# Nellie hooks. Check current settings in Python before returning any project context. Only `start`, `allow`, `edit` and
 # `prompt` print anything.
 #   start: print this repo's ready-made digest (inject.json), written again first if you edited a memory file since;
 #          then start the background job (catch-up, distill)
@@ -10,7 +10,7 @@
 #   bash:  PreToolUse on every Bash call: a rule you wrote with `ask:`/`deny:` (gates.tsv) asks or denies first; else,
 #          for a call that names ~/.nellie, allow's read approval. No gates.tsv anywhere: no Python, no lookup
 #   edit:  PreToolUse on Edit|Write|MultiEdit: the facts recall.tsv lists for that file, once per file and fact a
-#          session (sh only, no Python)
+#          session (file matching in sh, Python only on a hit)
 #   prompt: UserPromptSubmit: the facts sharing the prompt's rare identifiers (recall.py), once per fact a session
 # hooks.json adds `|| true`: under dash a missing or broken script exits 2, and a Stop hook exiting 2 continues the turn.
 [ -n "$NELLIE_CHILD" ] && exit 0          # Nellie's own `claude -p` child: do nothing
@@ -56,6 +56,28 @@ case $1$gated in start|--key|edit|prompt|bash1)
   [ "$1" = --key ] && { printf '%s\n%s\n' "$root" "$key"; exit 0; } ;;
 esac
 
+# Start Python only if it can run: on a Mac without the developer tools, /usr/bin/python3 offers to install them,
+# a dialog that would come back after every turn. Builtin tests; xcode-select runs only off the standard paths.
+why=
+if [ -x /usr/bin/xcode-select ]; then
+  if ! [ -x /Library/Developer/CommandLineTools/usr/bin/python3 ] && ! [ -x /Applications/Xcode.app/Contents/Developer/usr/bin/python3 ]; then
+    dev=; [ -f "$M/.py-dev" ] && IFS= read -r dev < "$M/.py-dev"
+    if [ -z "$dev" ] || ! [ -x "$dev/usr/bin/python3" ]; then
+      dev=$(/usr/bin/xcode-select -p 2>/dev/null) && printf '%s\n' "$dev" > "$M/.py-dev"
+    fi
+    [ -n "$dev" ] && [ -x "$dev/usr/bin/python3" ] ||
+      why='install the Xcode command line tools (run xcode-select --install); Nellie needs their python3'
+  fi
+elif ! [ -x /usr/bin/python3 ]; then
+  why='install Python 3.9 or later as /usr/bin/python3'
+fi
+# prompt, gate and allow: the interpreter itself, not the /usr/bin shim, with no site and with compiled stdlib kept in .pyc:
+# Apple's Python ships no .pyc, so `import json` compiles json and re again every run (~35 ms) without it
+pyf=/usr/bin/python3
+for x in "$dev" /Library/Developer/CommandLineTools /Applications/Xcode.app/Contents/Developer; do
+  [ -n "$x" ] && [ -x "$x/usr/bin/python3" ] && { pyf=$x/usr/bin/python3; break; }
+done
+
 if [ "$1" = edit ]; then
   # recall.tsv: "<path suffix><tab><fact id><tab><JSON-escaped line>", written with the digest. The edited file's
   # path, relative to this folder or the repo, ends with a suffix: its lines, up to 3. A field of the JSON payload is
@@ -77,28 +99,14 @@ if [ "$1" = edit ]; then
     case "$seen$ids " in *" $id "*) continue ;; esac
     out="$out\\n$line"; ids="$ids $id"; n=$((n + 1)); [ $n -lt 3 ] || break
   done < "$t"
-  [ -n "$out" ] || exit 0
+  [ -n "$out" ] && [ -z "$why" ] && [ ! "$D/nellie/recall.py" -nt "$t" ] || exit 0
+  printf '%s' "$input" | "$pyf" -I -S -X pycache_prefix="$M/.pyc" "$D/nellie/__main__.py" edit "$key" 2>>"$M/nellie.log" || exit 0
   mkdir -p "$M/recall" && { printf 'f:%s\n' "$rel"; printf '%s\n' $ids; } >> "$s"
   printf '{"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": "%s%s"}}\n' \
     'Notes from past sessions that name this file (Nellie). Check them before you edit it:' "$out"
   exit 0
 fi
 
-# Start Python only if it can run: on a Mac without the developer tools, /usr/bin/python3 offers to install them,
-# a dialog that would come back after every turn. Builtin tests; xcode-select runs only off the standard paths.
-why=
-if [ -x /usr/bin/xcode-select ]; then
-  if ! [ -x /Library/Developer/CommandLineTools/usr/bin/python3 ] && ! [ -x /Applications/Xcode.app/Contents/Developer/usr/bin/python3 ]; then
-    dev=; [ -f "$M/.py-dev" ] && IFS= read -r dev < "$M/.py-dev"
-    if [ -z "$dev" ] || ! [ -x "$dev/usr/bin/python3" ]; then
-      dev=$(/usr/bin/xcode-select -p 2>/dev/null) && printf '%s\n' "$dev" > "$M/.py-dev"
-    fi
-    [ -n "$dev" ] && [ -x "$dev/usr/bin/python3" ] ||
-      why='install the Xcode command line tools (run xcode-select --install); Nellie needs their python3'
-  fi
-elif ! [ -x /usr/bin/python3 ]; then
-  why='install Python 3.9 or later as /usr/bin/python3'
-fi
 if [ "$1" = start ] && [ -z "$why" ]; then
   # A memory file saved after the digest was written: you edited it. Or a newer Nellie (digest.py): its wording. Make the edit stick and write the digest again
   # first (nellie show --render: 2 s at most, no model call). find, not
@@ -107,26 +115,18 @@ if [ "$1" = start ] && [ -z "$why" ]; then
   # matches it (a new, temp or excluded folder costs that run at each start until a session registers it).
   s=$f; [ -f "$s" ] || s="$M/inject.global.json"
   # SessionEnd may have saved the tail just before this start, with its background job still to run.
-  if [ -z "$key" ] || [ -f "$p/.needs-render" ] || { [ -f "$s" ] && [ -n "$(find "$M/rules.md" "$M/profile.md" "$p/rules.md" "$p/memory.md" "$p/topics" "$D/nellie/digest.py" -newer "$s" 2>/dev/null)" ]; }; then
+  if [ -z "$key" ] || [ -f "$p/.needs-render" ] || { [ -f "$s" ] && [ -n "$(find "$M/rules.md" "$M/profile.md" "$p/rules.md" "$p/memory.md" "$p/topics" "$D/nellie/digest.py" "$D/nellie/recall.py" -newer "$s" 2>/dev/null)" ]; }; then
     /usr/bin/python3 -I "$D/nellie/__main__.py" show --render >/dev/null 2>>"$M/nellie.log" </dev/null
     [ -n "$key" ] || lookup
   fi
   # A pending render that timed out leaves its marker for a retry. Never serve the stale digest in that case.
   # No project digest (a temp folder, or a new one before its first): the rules and profile every folder gets
   if [ ! -f "$p/.needs-render" ]; then
-    if [ -f "$f" ]; then cat "$f"; elif [ -f "$M/inject.global.json" ]; then cat "$M/inject.global.json"; fi
+    printf '%s' "$input" | "$pyf" -I -S -X pycache_prefix="$M/.pyc" "$D/nellie/__main__.py" start "$key" 2>>"$M/nellie.log"
   fi
-elif [ "$1" = start ]; then  # one JSON object: the digest plus why; a stale warning is its last key, and ours wins
-  d=; if [ -f "$f" ]; then d=$(cat "$f"); elif [ -f "$M/inject.global.json" ]; then d=$(cat "$M/inject.global.json"); fi
-  case $d in '{"'*'}') d="${d%?}, " ;; *) d='{' ;; esac
-  printf '%s"systemMessage": "nellie: memory is not being updated; %s."}\n' "$d" "$why"
+elif [ "$1" = start ]; then  # without Python we cannot verify that the cached digest is still allowed
+  printf '{"systemMessage": "nellie: memory is not being updated; %s."}\n' "$why"
 fi
-# prompt, gate and allow: the interpreter itself, not the /usr/bin shim, with no site and with compiled stdlib kept in .pyc:
-# Apple's Python ships no .pyc, so `import json` compiles json and re again every run (~35 ms) without it
-pyf=/usr/bin/python3
-for x in "$dev" /Library/Developer/CommandLineTools /Applications/Xcode.app/Contents/Developer; do
-  [ -n "$x" ] && [ -x "$x/usr/bin/python3" ] && { pyf=$x/usr/bin/python3; break; }
-done
 
 if [ "$1" = bash ]; then
   # gates.tsv: "<ask|deny><tab><words><tab><reason>", this project's (global rules too) or, with no project
