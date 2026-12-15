@@ -5,6 +5,7 @@ import datetime as dt
 import glob
 import os
 import re
+import shlex
 import time
 
 from nellie import archive, disk, edits, memory, transcripts
@@ -104,9 +105,10 @@ def render(mem, memory_path, budget=4000, live=(), now=None, roots=None, user=No
     leads = [next((f["id"] for f in known if f["id"] in {g["id"] for g in pg[s]["facts"]}), None) for s in big]
     known = [own[i] for i in dict.fromkeys(x for x in leads if x)] + [f for f in known if f["id"] not in leads]
     p = memory.home(pdir)
+    cd = "~/" + shlex.quote(p[2:]) if p.startswith("~/") else shlex.quote(p)
     head = (
         f"Nellie's memory of this repo: {p}/ (memory.md, topics/, sessions/: full conversations). Before your first "
-        f"edit, or saying something doesn't exist or was never decided, run cd {p} && grep -rni --include='*.md' "
+        f"edit, or saying something doesn't exist or was never decided, run cd {cd} && grep -rni --include='*.md' "
         f"'<term>' memory.md topics/ alone in one Bash call (1-3 exact terms)."
     )
     if budget >= ADVICE_MIN:  # how to read the archives; a small digest keeps its room for facts
@@ -248,7 +250,7 @@ def topic_line(pg, room=280):
 
 def archive_sessions(pdir, n=15):
     """The newest n sessions of a project, oldest first, as memory.md's session lines were: read from each archive's
-    name (date, sid8), header (branch) and card ("Status: …", the session's one-line summary). The session log
+    name (date), header (session id and branch) and card ("Status: …", the session's one-line summary). The session log
     lives in sessions/ only; the digest's Recent sessions is built from this."""
     out = []
     for f in sorted(
@@ -262,12 +264,14 @@ def archive_sessions(pdir, n=15):
             continue
         st = re.search(r"(?m)^Status: (.+)$", head.partition(archive.CONV_H)[0])
         m = re.match(r"(\d{4}-\d{2}-\d{2})-(.+)\.md$", os.path.basename(f))
-        b = re.search(r"^# Session .* · branch (\S+) · ", head)
+        b = re.search(r"^# Session .* · branch (\S+) · (\S+)", head)
         if st and m:
             out.append(
                 {
                     "key": m.group(2),
-                    "sid": m.group(2),
+                    "sid": (b[2] if b else m[2])[:8],
+                    "archive": f,
+                    "session_id": b[2] if b else None,
                     "date": m.group(1),
                     "branch": b.group(1) if b else "-",
                     "text": st.group(1),
@@ -291,7 +295,10 @@ def _session_lines(mem, live, now):
     day, out = dt.datetime.utcfromtimestamp(now - 86400).date().isoformat(), []
     ss = sorted(reversed(mem["sessions"]), key=lambda s: s["date"], reverse=True)  # a late distill's old line too
     for e in live[:3]:
-        s = next((s for s in ss if s.get("sid") == archive.sid8(e)), None)
+        s = next(
+            (s for s in ss if s.get("session_id") == archive.session_id(e) and s.get("archive") == e.get("archive")),
+            None,
+        )
         ss = [x for x in ss if x is not s]
         t, span = transcripts.local(e.get("last_activity")), memory.span(e.get("started"), e.get("last_activity"))
         span = span or (f"{t:%H:%M}" if t else "")  # a start that can't be read never hides the last activity

@@ -20,6 +20,8 @@ def warn(pdir, root, status, state, note=None):
     paused or capped, this repo's turns aren't saved (`note`), its updates are failing or its text was skipped. A
     memory.md that can't be read keeps its last digest, with a warning. A session that just ended is live while its
     text waits: after /clear, the next session starts before that text is distilled."""
+    if projects.blocked(os.path.basename(pdir), root, state=state):
+        return
     mp, path, now = os.path.join(pdir, "memory.md"), os.path.join(pdir, "inject.json"), time.time()
     mine = {p: e for p, e in state["sessions"].items() if e.get("key") == os.path.basename(pdir)}
     live = sorted(

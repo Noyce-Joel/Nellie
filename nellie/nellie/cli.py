@@ -61,6 +61,9 @@ def adopt(hours=None):
             print(f"skipped {tp}: a temp or app-data folder")
             continue
         pdir = projects.project_dir(root)
+        if projects.blocked(os.path.basename(pdir), root, cwd):
+            print(f"skipped {tp}: project in exclude_paths")
+            continue
         if hours is None and age > 24 * 3600 and os.path.exists(os.path.join(pdir, "memory.md")):
             continue
         os.makedirs(pdir, mode=0o700, exist_ok=True)
@@ -126,6 +129,8 @@ def render():
         if projects.ignored(root, cwd) or transcripts.under(cwd, projects.excluded())
         else projects.project_dir(root, False)
     )
+    if pdir and projects.blocked(os.path.basename(pdir), root, cwd):
+        pdir = None
     with schedule.lock():
         with contextlib.suppress(OSError, ValueError):
             edits.settle_all([config.M] + [pdir] * bool(pdir), disk.utc_today())
@@ -141,6 +146,8 @@ def show():
     if projects.ignored(root, os.getcwd()):
         return print(f"no memory for this folder: {root} is a temp or app-data folder, so Nellie keeps nothing here")
     pdir = projects.project_dir(root, False)
+    if projects.blocked(os.path.basename(pdir) if pdir else "", root, os.getcwd()):
+        return print("no memory for this folder: disabled or excluded")
     if pdir and os.path.exists(inject.render_marker(pdir)):
         render()
         if os.path.exists(inject.render_marker(pdir)):

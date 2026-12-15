@@ -22,7 +22,6 @@ from nellie import (
     projects,
     rules,
     schedule,
-    transcripts,
     upkeep,
 )
 
@@ -42,7 +41,9 @@ def run_distills(own=None, made=0):
         for p, new in ((config.RULES, rules.RULES_NEW), (config.USER, digest.ABOUT_NEW)):  # and the one about you
             if not os.path.exists(p):
                 disk.atomic_write(p, new)
-        edits.settle_all([config.M] + disk.store_glob(config.M), disk.utc_today())
+        state = schedule.load()
+        folders = [p for p in disk.store_glob(config.M) if not projects.blocked(os.path.basename(p), state=state)]
+        edits.settle_all([config.M] + folders, disk.utc_today())
     with schedule.lock():
         state = schedule.load()
     idle_s = config.opt("idle_minutes", 10) * 60
@@ -51,7 +52,10 @@ def run_distills(own=None, made=0):
             if projects.ignored(projects.root_of(e), e.get("start")):  # registered before temp folders were left out
                 continue
             if os.path.getsize(path) > e["cap_offset"] and time.time() - os.path.getmtime(path) >= idle_s:
-                capture.capture_session(path, None, e["key"], os.path.join(config.M, "projects", e["key"]), excludes)
+                if not projects.blocked(e["key"], projects.root_of(e), e.get("start"), state):
+                    capture.capture_session(
+                        path, None, e["key"], os.path.join(config.M, "projects", e["key"]), excludes
+                    )
         except OSError:
             pass
         except Exception as ex:  # noqa: BLE001 - one bad transcript never stops the job
@@ -70,13 +74,13 @@ def run_distills(own=None, made=0):
         paths = [
             p
             for p in schedule.due(sess, now)  # excluded after it was archived, or in a temp folder: never sent
-            if not transcripts.under(sess[p].get("start") or projects.root_of(sess[p]), excludes)
+            if not projects.blocked(sess[p]["key"], projects.root_of(sess[p]), sess[p].get("start"), state)
             and not projects.ignored(projects.root_of(sess[p]), sess[p].get("start"))
         ]
         paths = schedule.job_order(paths, sess, own)
         if config.opt("model", "haiku") == "none":  # this job makes no calls: its own session's text waits on nothing
             e = sess.get(own)
-            if e:
+            if e and not projects.blocked(e["key"], projects.root_of(e), e.get("start"), state):
                 e.update(distilled=e["conv_len"], fails=0, next_attempt=0, last_error=None, strike_to=None)
                 seen.add((os.path.join(config.M, "projects", e["key"]), projects.root_of(e)))
                 config.save(config.STATE2, state)
@@ -140,6 +144,8 @@ def distill_session(path, bins, status, made, seen, now):
             with schedule.lock():
                 state = schedule.load()
                 e = state["sessions"][path]
+                if projects.blocked(e["key"], projects.root_of(e), e.get("start"), state):
+                    break
                 old = archive.heal(e)  # self-heal, logged: the offsets follow its archive if you edited or deleted it
                 if old is not None:
                     print(
@@ -185,6 +191,8 @@ def distill_session(path, bins, status, made, seen, now):
                     distill.prepare(e, mp, root, store=config.M, status=prs, facts=github.repo_facts(root)),
                     client=client,
                 )
+            if projects.blocked(e["key"], root, e.get("start"), state):
+                break
             stage = "call"
             made += 1
             out, res = distill.call(prep, bins[client], model)
@@ -192,6 +200,9 @@ def distill_session(path, bins, status, made, seen, now):
             with schedule.lock():
                 state = schedule.load()
                 e = state["sessions"][path]
+                if projects.blocked(e["key"], root, e.get("start"), state):
+                    llm.log_call(config.LEDGER, e, res, prep, 0, 0, "excluded")
+                    break
                 if e.get("gen", 0) != prep["gen"] or e["distilled"] != prep["distilled"]:
                     raise RuntimeError("the archive changed during the call; its answer is dropped")
                 applied, rejected = distill.commit(

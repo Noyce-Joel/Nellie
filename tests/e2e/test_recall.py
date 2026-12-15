@@ -116,3 +116,46 @@ def test_hooks_json_wires_recall_for_edits_and_prompts():
     assert 'hook.sh" prompt' in hooks["UserPromptSubmit"][0]["hooks"][0]["command"]
     codex = json.load(open(os.path.join(PLUGIN, "hooks", "codex.json")))["hooks"]
     assert 'hook.sh" prompt' in codex["UserPromptSubmit"][0]["hooks"][0]["command"]
+
+
+def test_handwritten_secrets_stay_out_of_recall_and_gate_files_and_hook_output():
+    e, repo = store("redaction")
+    pdir = os.path.join(e["HOME"], ".nellie", "projects", "p")
+    private = "<private>HIDDEN-999 hidden/config.py</private> AKIAIOSFODNN7EXAMPLE"
+    with open(os.path.join(pdir, "memory.md"), "a") as f:
+        f.write(f"\n## Open work\n- [o10!] 2026-12-01 · Agent: Check ISSUE-900 in src/work.py {private}\n")
+    with open(os.path.join(pdir, "rules.md"), "w") as f:
+        f.write(f"## Rules\n- [r42!] 2026-12-01 · Please confirm `ask: git push` {private}\n")
+    nellie("show --render", e=e, cwd=repo)
+    for name in ("recall.json", "recall.tsv", "inject.json", "gates.tsv"):
+        content = open(os.path.join(pdir, name)).read().lower()
+        assert "hidden" not in content and "akiaios" not in content, name
+    for mode, payload in (
+        ("prompt", {"prompt": "Check ISSUE-900"}),
+        ("edit", {"tool_input": {"file_path": os.path.join(repo, "src/work.py")}}),
+        ("bash", {"tool_input": {"command": "git push"}}),
+    ):
+        got = run_hook(mode, dict(session_id=mode, **payload), e, cwd=repo, wait=False)
+        assert "[private]" in got and "[REDACTED]" in got and "HIDDEN" not in got and "AKIAIOS" not in got, got
+
+
+def test_an_excluded_root_blocks_warm_caches_across_known_clones():
+    e, repo = store("excluded-cache")
+    home = e["HOME"]
+    clone = os.path.join(home, "clone")
+    os.makedirs(os.path.join(clone, ".git"))
+    with open(os.path.join(home, ".nellie", "paths.tsv"), "a") as f:
+        f.write(f"{clone}\tp\n")
+    with open(os.path.join(home, ".nellie", "options.json"), "w") as f:
+        json.dump({"exclude_paths": [repo]}, f)
+    e["CLAUDE_PLUGIN_OPTION_EXCLUDE_PATHS"] = "/an-unrelated-folder"
+    for cwd in (repo, clone):
+        for mode, payload in (
+            ("start", {"hook_event_name": "SessionStart"}),
+            ("prompt", {"prompt": "Check convex/crons.ts"}),
+            ("edit", {"tool_input": {"file_path": os.path.join(cwd, "convex/crons.ts")}}),
+        ):
+            got = run_hook(mode, dict(session_id=mode, cwd=cwd, **payload), e, cwd=cwd, wait=False)
+            assert not got, (mode, cwd, got)
+        assert "analyzeMeetingInternal" not in nellie("show", e=e, cwd=cwd)
+    assert not os.path.exists(os.path.join(home, ".nellie", "recall", "edit"))

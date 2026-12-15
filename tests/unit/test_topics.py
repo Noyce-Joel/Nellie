@@ -417,6 +417,9 @@ def test_consolidation_files_45_flat_facts_into_pages_without_eviction():
     )
     filed = {f["id"]: f["text"] for s in made for f in memory.parse(open(page(d, s)).read())["facts"]}
     assert filed == dict(flat, g48="old page gotcha"), "every fact filed once, same id and text: none evicted"
+    assert all(f["date"] == "2026-11-01" for s in made for f in memory.parse(open(page(d, s)).read())["facts"]), (
+        "filing existing decisions and gotchas is not new evidence"
+    )
     assert all(len(texts(page(d, s))) <= distill.PAGE_FACTS for s in made)
     assert texts(page(d, "general")) == [t for n, (_, t) in enumerate(flat) if n % 10 in (8, 9)], "past 8 new topics"
     assert texts(mp) == ["open item, still"] and "\n- [p47] 2026-11-01 · tabs not spaces\n" in open(mp).read(), (

@@ -103,7 +103,7 @@ Topics (topics/<slug>.md)
 - billing (3), dev-setup (2), rate-limiting (1)
 ```
 
-Your rules come first, then how to search, then what the agent can act on. The searches read only inside `~/.nellie`, so they run with no permission prompt. The [full example](docs/REFERENCE.md#what-the-next-session-sees) explains each part.
+Your rules come first, then how to search, then what the agent can act on. The suggested searches stay inside `~/.nellie`. Claude Code can [approve scoped reads automatically](docs/REFERENCE.md#how-claude-reads-memory-without-permission-prompts). The [full example](docs/REFERENCE.md#what-the-next-session-sees) explains each part.
 
 ## Your Edits Stick
 
@@ -133,13 +133,13 @@ Most of Nellie's design is what it doesn't have. Each choice removes something y
 | Nellie has no… | Instead |
 |---|---|
 | **Daemon, service or open port** | Each hook starts one short job that exits. Nothing to restart, and no old copy left running after an update. |
-| **Database, vector store or embeddings** | Plain markdown that Claude greps. No index to keep in sync. |
-| **MCP server** | Memory is files, and Claude already reads files. No tool definitions in your context window. |
-| **Model call per prompt or tool call** | Batched Haiku calls, under a daily cap. |
+| **Database, vector embeddings or knowledge graph** | Both clients search your Markdown files. Nellie builds small local lookup files for reminders. |
+| **MCP server** | Claude Code and Codex already know how to read files. |
+| **Model call per prompt or tool call** | Each client summarises batches of turns under a shared daily cap. |
 | **Installer, runtime or shell edits** | One `sh` script and the Python standard library already on your machine. Uninstalling leaves only `~/.nellie`. |
-| **Account, telemetry or network code** | Model calls go through the `claude` CLI you already use; pull request states come from `gh`, if you have it. |
+| **Account, telemetry or network code** | Model calls use your existing `claude` or `codex` CLI. Pull request states come from `gh` if installed. |
 
-[The full table, with hook timings](docs/REFERENCE.md#light-by-design).
+[How the hooks work](docs/REFERENCE.md#light-by-design).
 
 ## What It Doesn't Do
 
@@ -155,7 +155,7 @@ Most of Nellie's design is what it doesn't have. Each choice removes something y
 ## Privacy
 
 - **Local.** Memory stays in `~/.nellie`, private to your user account. No account, no server, no telemetry.
-- **What leaves.** The redacted conversation, through the `claude` CLI (or `codex`) and provider you already use, and the repo names and PR numbers `gh` asks GitHub about. Nellie opens no network connections itself.
+- **What leaves.** The client receives startup context even if you disable summaries. Background summaries send redacted conversation and memory to your existing provider via `claude` or `codex`. The optional `gh` CLI sends repo names and PR numbers to GitHub.
 - **What's kept out.** Secret-shaped strings and email addresses are redacted first. Redaction goes by shape, so for anything sensitive wrap it in `<private>…</private>` or list the folder in `exclude_paths`.
 
 [What redaction can miss, and which login is used](docs/REFERENCE.md#privacy) • [Privacy policy](PRIVACY.md)

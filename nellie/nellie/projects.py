@@ -108,19 +108,24 @@ def project_dir(root, create=True):
     newline is never written (hook.sh then asks Python at every start).
     ponytail: path keying. A repo that moves or is renamed starts a new project, and its old one stays on disk
     under its old name (`nellie projects` lists it); add a folder identity if moves turn out common."""
-    d = next((k for p, k in rows() if p == root), None)
+
+    def mapped(paths):
+        # Old "/" rows had an empty key, then "-2", "-3" etc. Keep those rows and their folders untouched.
+        return next((k for p, k in paths if p == root and k and not (root == "/" and re.fullmatch(r"-\d+", k))), None)
+
+    d = mapped(rows())
     if d:
         return os.path.join(config.M, "projects", d)
     with schedule.lock():
         have = rows()
-        d = next((k for p, k in have if p == root), None)
+        d = mapped(have)
         org = origin(root) if not d else ""
         same = {k for p, k in have if org and origin(p) == org}  # a second clone of one repo: one memory
         d = d or (same.pop() if len(same) == 1 else None)
         if not d:
-            name, n, taken = root.lstrip("/").replace("/", "-"), 1, {k for _, k in have}
+            name, n, taken = root.lstrip("/").replace("/", "-") or "filesystem-root", 1, {k for _, k in have}
             d = name
-            while d in taken:
+            while d in taken or root == "/" and os.path.lexists(os.path.join(config.M, "projects", d)):
                 n += 1
                 d = f"{name}-{n}"
             if not create and not os.path.isdir(os.path.join(config.M, "projects", d)):
@@ -161,9 +166,48 @@ def ignored(root, cwd=None):
 
 
 def excluded():
-    return [
-        os.path.realpath(os.path.expanduser(p.strip())) for p in config.opt("exclude_paths", "").split(",") if p.strip()
-    ]
+    """Exclusions from either client apply to their shared store."""
+    options = disk.load(os.path.join(config.M, "options.json"), {})
+    paths = options.get("exclude_paths") if isinstance(options, dict) else None
+    values = [config.opt("exclude_paths", ""), os.environ.get("CLAUDE_PLUGIN_OPTION_EXCLUDE_PATHS", "")]
+    values.extend(paths if isinstance(paths, list) else [paths])
+    return list(
+        dict.fromkeys(
+            os.path.realpath(os.path.expanduser(p.strip()))
+            for value in values
+            if isinstance(value, str)
+            for p in value.split(",")
+            if p.strip()
+        )
+    )
+
+
+def blocked(key, root=None, cwd=None, state=None, target=None):
+    """An excluded repo root blocks its shared memory, including other clones and linked worktrees. An excluded
+    subfolder blocks that session or edit. Resolve from saved roots as well as paths.tsv for jobs without a cwd."""
+    if config.disabled():
+        return True
+    excludes = excluded()
+    if not excludes:
+        return False
+    paths = [root, cwd, target]
+    if key:
+        paths += [p for p, k in rows() if k == key]
+        if state is None:
+            state = disk.load(config.STATE2, {})
+        paths += [
+            e.get("root") or e.get("cwd") or root_of(e)
+            for e in state.get("sessions", {}).values()
+            if e.get("key") == key
+        ]
+        if not any(paths):
+            return True  # no way to locate an orphan memory safely
+    return any(transcripts.under(os.path.realpath(p), excludes) for p in set(paths) if p)
+
+
+def hook_blocked(key, ev):
+    cwd = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+    return blocked(key, cwd, ev.get("cwd") or os.getcwd(), target=(ev.get("tool_input") or {}).get("file_path"))
 
 
 def root_of(e):

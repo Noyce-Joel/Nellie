@@ -39,7 +39,9 @@ def lost(before, after, rows):
 
 
 def setup(d):
-    e = captured_entry(d, [rec("user", "the auth work and the deploy " * 30)], "abcd1234-0000")
+    e = captured_entry(
+        d, [rec("user", "the auth work and the deploy " * 30, ts="2026-11-10T10:00:00Z")], "abcd1234-0000"
+    )
     mp = os.path.join(d, "p", "memory.md")
     write(
         mp,
@@ -131,7 +133,9 @@ def test_consolidation_closing_and_a_rules_delete_bin_their_lines():
     rmd = rules_md(['- [r5] 2026-11-01 · Use pnpm, never npm, in this repo · "it\'s pnpm here" [abcd1234]'])
     write(rp, rmd)
     write(disk.last_written_path(rp), rmd)  # Nellie's own line, not one you edited
-    assert rules.commit(store, [{"op": "delete", "id": "r5"}], {}, "2026-11-09", ("p", rp)) == (1, 0)
+    revoke = "Drop the rule about pnpm"
+    delete = {"op": "delete", "id": "r5", "quotes": [{"session": "s", "quote": revoke}]}
+    assert rules.commit(store, [delete], {"s": ("p", [revoke])}, "2026-11-09", ("p", rp)) == (1, 0)
     rows = {r[3].split(" · ", 1)[1]: r[:3] for r in trash(d)}
     assert rows["the deploy script needs AWS_PROFILE set"] == ("consolidate-delete", None, "topics/deploy.md"), rows
     assert rows["You: merge #12 after review"] == ("closed", None, "memory.md"), rows

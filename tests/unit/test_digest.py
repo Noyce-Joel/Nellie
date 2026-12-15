@@ -346,6 +346,7 @@ def test_digest_session_lines_and_live_lines():
         for i in range(4)
     ]
     live[1]["sid"] = "new00009-x"  # this one already has a session line
+    mem["sessions"][-1].update(session_id=live[1]["sid"], archive=live[1]["archive"])
     lines = section(digest_ctx(mem, live=live, now=now), "Recent sessions")
     assert len(lines) == 8 and all("active" in x for x in lines[:3]) and "active" not in lines[3], lines
     assert lines[1].startswith("- 2026-11-06 main [new00009]: new session 9 · active ") and lines[1].endswith(

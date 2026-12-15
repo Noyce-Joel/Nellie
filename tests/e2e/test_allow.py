@@ -256,3 +256,40 @@ def test_allow_approves_only_reads_inside_memory():
     assert json.loads(out or "null") == yes, ("hook.sh prints the answer", out)
     time.sleep(1)
     assert "state.v2.json" not in os.listdir(mem), "a permission check starts no job"
+
+
+def test_excluded_memory_reads_are_left_to_the_host():
+    home, private, public = (os.path.realpath(os.path.join(T, x)) for x in ("allow-scope", "private", "public"))
+    mem = os.path.join(home, ".nellie")
+    os.makedirs(mem)
+    with open(os.path.join(mem, "paths.tsv"), "w") as f:
+        f.write(f"{private}\tprivate\n{public}\tpublic\n")
+    e = env(home=home, exclude_paths=private)
+    for read in ("private/memory.md", "public/memory.md", ""):
+        ev = {"tool_name": "Read", "tool_input": {"file_path": f"~/.nellie/projects/{read}"}}
+        assert bool(nellie("allow", json.dumps(ev), e, cwd=home)) == read.startswith("public/"), read
+
+
+def test_generated_search_quotes_a_literal_folder_and_leaves_tilde_expandable():
+    from harness import drive
+
+    out = drive(r"""
+        import subprocess
+        name = "Alex's App $(no_substitution) & tools"
+        folder = os.path.join(nellie.config.M, "projects", name)
+        mp = os.path.join(folder, "memory.md")
+        nellie.disk.atomic_write(mp, "# Memory: literal-folder\n")
+        os.makedirs(os.path.join(folder, "topics"))
+        lead = nellie.digest.render(nellie.memory.empty("r"), mp, 1500)["hookSpecificOutput"]["additionalContext"]
+        cmd = lead.split("run ", 1)[1].split(" topics/", 1)[0].replace("<term>", "literal-folder") + " topics/"
+        assert cmd.startswith("cd ~/"), cmd
+        got = subprocess.run(["/bin/sh", "-c", cmd], cwd=W, capture_output=True, text=True)
+        assert got.returncode == 0 and "literal-folder" in got.stdout and not got.stderr, (cmd, got)
+        def permits(shell):
+            ev = {"tool_name": "Bash", "tool_input": {"command": shell}}
+            return bool(subprocess.run(["/usr/bin/python3", "-I", os.path.dirname(nellie.__file__), "allow"],
+                cwd=W, input=json.dumps(ev), capture_output=True, text=True).stdout)
+        print(json.dumps([permits(c) for c in (cmd, cmd.replace("$(no_substitution)", "'$(no_substitution)'"),
+            cmd.replace("cd ~/", "cd '~/"), cmd.replace("topics/", "../../../outside"), cmd + "; touch x")]))
+    """)
+    assert out == [True, False, False, False, False], out

@@ -6,6 +6,7 @@ import glob
 import os
 import re
 import sys
+import unicodedata
 
 from nellie import disk, memory
 
@@ -67,10 +68,12 @@ def to_trash(before, after, why, key=str):
 
 def cap(mem, n, kind=None):
     """Drops the oldest-touched facts (of `kind`, if given) beyond the newest n; returns how many went. Never a pinned
-    one: it is yours, and takes one of the n places."""
+    one: it is yours, and takes one of the n places. For equal dates, retain the later additions first."""
     mine = [f for f in mem["facts"] if kind in (None, f["type"])]
     pins = sum(bool(f.get("pin")) for f in mine)
-    old = sorted((f for f in mine if not f.get("pin")), key=lambda f: f["date"], reverse=True)[max(0, n - pins) :]
+    old = sorted((f for f in reversed(mine) if not f.get("pin")), key=lambda f: f["date"], reverse=True)[
+        max(0, n - pins) :
+    ]
     mem["facts"] = [f for f in mem["facts"] if f not in old]
     for f in old:
         gone(mem, f, "cap")
@@ -83,7 +86,8 @@ def apply_ops(mem, ops, today, guard=None, floor=0, tombs=(), src="distill"):
     model ran) is dropped, and so is one of a pinned fact, always. New ids start above `floor`. An add or update whose
     text would bring back one of `tombs` (the lines you deleted, tombstones()) is refused and logged. What a delete,
     update or twin takes is noted for the trash as `src`-delete and so on (gone()); a delete with "moved" (distill's
-    move, the text its new page holds) only if that text differs. Returns (applied, rejected)."""
+    move, the text its new page holds) only if that text differs. Older evidence cannot supersede or remove a
+    newer fact. Weekly tidying preserves the dates of decisions and gotchas. Returns (applied, rejected)."""
     by_id = {f["id"]: f for f in mem["facts"]}
     nums = [int(f["id"][1:]) for f in mem["facts"] if f["id"][1:].isdigit()]
     # ponytail: max+1 can reuse a deleted top id; harmless, the model sees current ids only
@@ -127,9 +131,14 @@ def apply_ops(mem, ops, today, guard=None, floor=0, tombs=(), src="distill"):
             if kind == "add" and op.get("type") in ("open", "decision", "gotcha") and text
             else None
         )
+        target = twin if kind == "add" else f
+        if target and target["date"] > today:
+            rejected += 1
+            continue
+        date = target["date"] if target and src == "consolidate" and target["type"] in ("decision", "gotcha") else today
         if twin:  # said again in new words: the stored line is replaced, never doubled
             gone(mem, twin, src + "-twin", twin["id"])
-            twin["text"], twin["date"] = text, max(twin["date"], today)
+            twin["text"], twin["date"] = text, date
         elif kind == "add" and op.get("type") in memory.TYPES and text:
             f = {"id": memory.TYPES[op["type"]][0] + str(next_n), "type": op["type"], "date": today, "text": text}
             next_n += 1
@@ -149,11 +158,11 @@ def apply_ops(mem, ops, today, guard=None, floor=0, tombs=(), src="distill"):
             )
             mem["facts"].remove(f)
             del by_id[f["id"]]
-        elif f and kind == "update" and text:  # dates never move back: an old session caught up late
+        elif f and kind == "update" and text:
             gone(mem, f, src + "-update", f["id"])
-            f["text"], f["date"] = text, max(f["date"], today)
+            f["text"], f["date"] = text, date
         elif f and kind == "touch":
-            f["date"] = max(f["date"], today)
+            f["date"] = date
         else:
             rejected += 1
             continue
@@ -185,14 +194,17 @@ def tombstones(path):
 
 
 def _plain(text):
-    return " ".join(re.findall(r"[a-z0-9]+", memory.rule_of(str(text)).lower()))
+    value = unicodedata.normalize("NFC", memory.rule_of(str(text)).casefold())
+    # Some scripts use combining marks for vowels even in NFC. Dropping them can merge unrelated words.
+    words = "".join(c if c.isalnum() or unicodedata.category(c).startswith("M") else " " for c in value)
+    return " ".join(words.split())
 
 
 def tombstoned(text, tombs):
     """The line you deleted (one of `tombs`) that `text` would bring back, or None: the same words, whatever the case
     and punctuation; a rule's proof is never compared. A re-wording gets through: delete it again."""
     t = _plain(text)
-    return next((old for old in tombs if _plain(old) == t), None)
+    return next((old for old in tombs if _plain(old) == t), None) if t else None
 
 
 def top_id(path):
@@ -276,8 +288,10 @@ def settle_file(path, today):
     if not settle(mem, last, day, path) or disk.stat(path) != before:  # saved again meanwhile: the next pass takes it
         return False
     disk.atomic_write(path, memory.render(mem))
-    if last:
-        disk.atomic_write(disk.last_written_path(path), memory.render(mem))
+    # Record the first adoption too. Without an earlier copy, pre-tagged unpinned lines have unknown
+    # ownership. Keep them out of the baseline so a hand-written rule cannot become model-editable.
+    own = mem if last else dict(mem, facts=[f for f in mem["facts"] if f.get("pin")])
+    disk.atomic_write(disk.last_written_path(path), memory.render(own))
     return True
 
 

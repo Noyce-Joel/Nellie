@@ -115,9 +115,8 @@ def test_an_edit_is_pinned_a_typed_line_adopted_a_deleted_line_tombstoned():
     )
     assert edits.settle_all([os.path.dirname(fresh)], "2026-11-05") == 1
     assert "- [o5!] 2026-11-05 · You: call the client\n- [o4] 2026-11-01 · a line with a tag" in open(fresh).read()
-    assert not os.path.exists(disk.last_written_path(fresh)) and not os.path.exists(
-        os.path.join(d, "q", disk.FORGOTTEN)
-    )
+    assert texts(disk.last_written_path(fresh)) == ["You: call the client"]
+    assert not os.path.exists(os.path.join(d, "q", disk.FORGOTTEN))
 
 
 def test_a_deleted_line_is_not_added_again():
@@ -262,3 +261,40 @@ def test_a_commit_settles_every_file_before_any_op():
         texts(b) == ["terraform state lives in the ops bucket"]
         and "- [d2!] 2026-11-03 · deploys need a green CI run, always\n" in open(a).read()
     )
+
+
+def test_first_template_adoption_records_what_a_later_deletion_removes():
+    path = os.path.join(tempfile.mkdtemp(), "rules.md")
+    write(path, rules.RULES_NEW.replace("## Rules\n", "## Rules\n- Use the project formatter.\n"))
+    assert edits.settle_file(path, "2026-11-20")
+    assert disk.read(disk.last_written_path(path)) == disk.read(path)
+    write(path, rules.RULES_NEW)
+    assert edits.settle_file(path, "2026-11-21")
+    assert edits.tombstones(path) == ["Use the project formatter."]
+    assert not edits.settle_file(path, "2026-11-22")
+    assert edits.tombstoned("Use the project formatter", edits.tombstones(path))
+
+
+def test_deletion_matching_keeps_unicode_and_never_matches_empty_keys():
+    deleted = ["构建工具", "Café", "STRASSE", "???"]
+    assert edits.tombstoned("预览端口", deleted) is None
+    assert edits.tombstoned("दिन", ["दीन"]) is None
+    assert edits.tombstoned("构建工具。", deleted) == "构建工具"
+    assert edits.tombstoned("Cafe\u0301!", deleted) == "Café"
+    assert edits.tombstoned("Straße", deleted) == "STRASSE"
+    assert edits.tombstoned("!", deleted) is None and edits.tombstoned("", deleted) is None
+
+
+def test_equal_day_caps_keep_pins_and_later_additions():
+    day = "2026-11-11"
+    for kind, prefix, n in (("decision", "d", distill.PAGE_FACTS), ("open", "o", memory.MAX_OPEN)):
+        mem = memory.parse(
+            "".join(f"- [{prefix}{i}{'!' if i == 1 else ''}] {day} · item {i}\n" for i in range(1, n + 1))
+        )
+        assert edits.apply_ops(mem, [dict(op="add", type=kind, text="latest addition")], day) == (1, 0)
+        if kind == "open":
+            memory.expire(mem, day)
+        else:
+            assert edits.cap(mem, n) == 1
+        assert [f["id"] for f in mem["facts"]] == [prefix + "1"] + [f"{prefix}{i}" for i in range(3, n + 2)]
+        assert mem["facts"][-1]["text"] == "latest addition"

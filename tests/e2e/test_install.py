@@ -110,9 +110,9 @@ def test_start_warns_without_python():
     assert os.listdir(os.path.join(home, ".nellie")) == [], "no job, no status.json, python3 never ran"
 
 
-def test_start_warns_without_clt_keeps_digest():
+def test_start_warns_without_clt_and_withholds_unchecked_digest():
     """A Mac without the developer tools: python3 would offer to install them after every turn, so it never runs.
-    SessionStart prints one JSON object: the digest you had, if any, plus why memory isn't updated."""
+    SessionStart can warn, but cannot verify exclusions before serving a cached digest."""
     home, repo = fresh_home(55)
     sh = no_python_hook("hook55.sh", fake_claude("xcode-select55", "echo '%s'\n" % T))  # a developer dir, no python3
     pdir = os.path.join(home, ".nellie", "projects", os.path.realpath(repo).lstrip("/").replace("/", "-"))
@@ -133,7 +133,7 @@ def test_start_warns_without_clt_keeps_digest():
         )
         got = json.loads(out.stdout)
         assert out.returncode == 0 and "xcode-select --install" in got["systemMessage"], out
-        assert got.get("hookSpecificOutput") == (d or {}).get("hookSpecificOutput"), got
+        assert "hookSpecificOutput" not in got, got
     assert not os.path.exists(os.path.join(home, ".nellie", "nellie.log")), "python3 never ran"
 
 

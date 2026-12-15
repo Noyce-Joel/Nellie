@@ -33,9 +33,12 @@ def capture_session(
     what is captured by then as due, however short."""
     with schedule.lock():
         state = schedule.load()
-        if path not in state["sessions"] and transcripts.client_of(path) == "codex":
-            state["sessions"][path] = dict(archive.new_entry(sid, key), client="codex")
+        if projects.blocked(key, root, start or state["sessions"].get(path, {}).get("start"), state):
+            return
         e = state["sessions"].setdefault(path, archive.new_entry(sid, key))
+        # SessionStart can precede even the first complete record. Retry until we have captured something.
+        if not e["cap_offset"] and transcripts.client_of(path) == "codex":
+            e["client"] = "codex"
         if e.get("client") == "codex" and (codex := llm.find_codex()):  # for a job a Claude Code session starts
             state["codex_bin"] = codex
         newly = ended and not e["ended"]
@@ -57,13 +60,16 @@ def capture_session(
         while (ended or misses < 2) and os.path.exists(path):
             with schedule.lock():
                 snap = dict(schedule.load()["sessions"][path])
-            text, off, meta = archive.capture_text(snap, path, excludes, SLICE_BYTES)
+            current = set(excludes).union(projects.excluded())
+            text, off, meta = archive.capture_text(snap, path, current, SLICE_BYTES)
             if off == snap["cap_offset"]:
                 break
             with schedule.lock():
                 state = schedule.load()
                 e = state["sessions"][path]
-                if e["cap_offset"] != snap["cap_offset"]:
+                if projects.blocked(key, root, e.get("start"), state):
+                    return
+                if e["cap_offset"] != snap["cap_offset"] or set(projects.excluded()) - current:
                     misses += 1
                     continue
                 # Publish the marker before the slice, even if a racing Stop wins this slice and then dies.
@@ -213,6 +219,8 @@ def event(seconds, capture=False):
     if name == "Stop":
         archive.wait_for_final(tp, ev.get("last_assistant_message"))
     pdir = projects.project_dir(root)
+    if projects.blocked(os.path.basename(pdir), root, cwd):
+        return None
     os.makedirs(pdir, mode=0o700, exist_ok=True)
     if not (tp and sid):
         return ""

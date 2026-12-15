@@ -1,6 +1,5 @@
 """One distill step: prepare a snapshot, call the model once, commit its ops to memory."""
 
-import datetime as dt
 import json
 import os
 import re
@@ -44,7 +43,8 @@ refused. text: an imperative that starts with a verb, <= 20 words. basis: "told"
 as standing: always, never, from now on), "corrected" (the user rejects what the agent did and the fix
 will apply again) or "asked" (a manner asked for inside a request). kind: "communication" (how to write or explain to
 the user), "workflow" (how to work in general) or "codebase" (a repo and its tools). A rule already in
-RULES said again: touch it with its quote. When unsure, it is a decision; never file one statement as both. A convention or choice for
+RULES said again: touch it with its quote. Delete a rule only if the user revokes it, quoting their words naming
+the rule or its id. When unsure, it is a decision. Never file one statement as both. A convention or choice for
 this codebase ("this repo uses yarn 4") is a decision; next steps are open. Word decisions and gotchas as rules the next session can act on ("Prod data:
 use the read replica, not a local copy").
 A decision or gotcha add needs topic: a slug (a-z, 0-9, -) from TOPIC INDEX when one fits, at most one new slug per
@@ -159,7 +159,7 @@ def commit(
     text, used, dist, _ = pending or archive.pending_text(entry)
     src = "consolidate" if text == "<consolidate/>" else "distill"  # how trash.md names what its ops took
     start, end = entry.get("seg_from") or entry.get("started"), entry.get("last_activity")
-    today = (end or dt.datetime.utcnow().isoformat())[:10]
+    today = archive.source_day(entry, used)
     pdir = os.path.dirname(memory_path)
     edits.settle_all([pdir], today)  # your edits first: a line you changed is pinned before any op, in every file
     tombs = edits.tombstones(memory_path)
@@ -186,8 +186,9 @@ def commit(
     both = [o for o in ops if o not in rops and o.get("op") == "add" and edits.repeats(str(o.get("text") or ""), said)]
     ops = [o for o in ops if o not in rops and o not in about and o not in both]  # one statement, filed once: the rule
     every = memory.pages(pdir)
+    flat = memory.parse(disk.read(memory_path))["facts"]
     old = set(every)
-    have, todo, moved = set(old), {}, {}
+    have, todo, moved, refused = set(old), {}, {}, 0
     for o in ops:  # each op to the file that holds its fact (none sent: memory.md, which refuses it)
         p, f = sent.get(o.get("id"), (memory_path, None))
         if (
@@ -204,31 +205,49 @@ def commit(
             have.add(s)
             to = os.path.join(pdir, "topics", s + ".md")
             if o["op"] == "add":  # to the page that already holds this fact in other words, if one does (_twin)
+                words = memory.clip_words(o.get("text", ""), memory.MAX_WORDS, True)
+                twin = edits.repeats(words, [x for x in flat if x["type"] == o["type"]])
+                if twin and twin["date"] > today:  # legacy decision awaiting its first move off memory.md
+                    refused += 1
+                    continue
                 p = next(
                     (
                         os.path.join(pdir, "topics", x + ".md")
                         for x, m in every.items()
                         if edits.repeats(
-                            memory.clip_words(o.get("text", ""), memory.MAX_WORDS, True),
+                            words,
                             [y for y in m["facts"] if y["type"] == o["type"]],
                         )
                     ),
                     to,
                 )
-            elif to != p and any(
-                x["id"] == f["id"] and x["text"] == f["text"] and not x.get("pin")  # a pinned line stays put
-                for x in memory.parse(disk.read(p))["facts"]
-            ):
+            elif to != p:
+                # A move copies first. Check both ends before writing either, including a partial earlier move.
+                current = next((x for x in memory.parse(disk.read(p))["facts"] if x["id"] == f["id"]), None)
+                if (
+                    not current
+                    or current["text"] != f["text"]
+                    or current.get("pin")
+                    or current["date"] > today
+                    or any(
+                        x["id"] == f["id"] and (x.get("pin") or x["date"] > today)
+                        for x in every.get(s, {}).get("facts", [])
+                    )
+                ):
+                    refused += 1
+                    continue
                 moved.setdefault(to, []).append(
                     dict(
                         f,
-                        date=max(f["date"], today),
+                        date=current["date"] if src == "consolidate" else today,
                         text=memory.clip_words(o.get("text", ""), whole=True) or f["text"],
                     )
                 )  # a move: copied first, then removed
                 o = {"op": "delete", "id": f["id"], "moved": moved[to][-1]["text"]}
         todo.setdefault(p, []).append(o)
     if entry.get("archive") and os.path.exists(entry["archive"]):  # first: if it fails, the memory files are untouched
+        if not archive.owns(entry, entry["archive"]):
+            raise ValueError("archive does not belong to this session")
         head, card, conv = archive.split_archive(disk.read(entry["archive"]))
         lines = [x for x in card.rstrip("\n").split("\n") if x and not x.startswith("Status: ")] if card.strip() else []
         status = memory.clip_words(line, SESSION_WORDS)
@@ -236,9 +255,9 @@ def commit(
         seg = "\n".join([f"- {memory.span(start, end)}".rstrip()] + ["  " + x for x in body]) if body else ""
         lines = ([f"Status: {status}"] if status else []) + lines + ([seg] if seg else [])
         disk.atomic_write(entry["archive"], archive.archive_text(archive.header(entry, head), lines, conv))
-    res = [(0, len(about) + len(both))]
+    res = [(0, len(about) + len(both) + refused)]
     if rops and store and text != "<consolidate/>":
-        sid, here = archive.sid8(entry), (os.path.basename(pdir), os.path.join(pdir, disk.RULES_MD))
+        sid, here = archive.session_ref(entry), (os.path.basename(pdir), os.path.join(pdir, disk.RULES_MD))
         res.append(
             rules.commit(
                 store,
@@ -309,7 +328,8 @@ def prepare(entry, memory_path, project="", reviewed=None, store=None, status=No
         sent = fit if not sent or size[sent[0]] <= archive.CHUNK_CHARS else sent[:1]
     snap_md = disk.read(memory_path) or memory.render(memory.empty(project or entry.get("cwd") or ""))
     prev = re.search(
-        r"(?m)^Status: (.+)$", archive.split_archive(disk.read(entry.get("archive")))[1]
+        r"(?m)^Status: (.+)$",
+        archive.split_archive(disk.read(entry["archive"]))[1] if archive.owns(entry, entry.get("archive")) else "",
     )  # this session so far
     prev, shown = prev.group(1) if prev else "", memory.parse(snap_md)
     for f in shown["facts"] if status else []:  # what GitHub says of each open line's PRs: the model sees it, the
