@@ -29,6 +29,20 @@ TASK = re.compile(
 )
 HELD_TASK = "held: this task"
 HELD_ACTS = "held: acts"
+REVOKE = re.compile(
+    r"(?i)^(?:please )?(?:delete|remove|drop|forget|revoke|retire|rescind) "
+    r"(?:(?:the|my|this|that) )?(?:(?:learned|standing) )?(?:rule|instruction|candidate|[rk]\d+)\b"
+)
+
+
+def _revokes(f, quote, line):
+    """Require a direct request in the user's own words. A clipped negation or a reference to another rule fails."""
+    if not line.startswith(quote) or not REVOKE.match(quote) or "?" in line:
+        return False
+    ids = re.findall(r"\b[rk]\d+\b", line.lower())
+    if ids:
+        return ids == [f["id"]] and f["id"] in re.findall(r"\b[rk]\d+\b", quote.lower())
+    return bool(memory.terms(memory.rule_of(f["text"])) & memory.terms(REVOKE.sub("", quote)))
 
 
 def _rules_files(store, here):
@@ -191,12 +205,14 @@ def _apply_rules(files, locked, ops, lines, today, here, floor=0, tombs=None):
             or f["date"] > today
             or (k, f["id"]) in locked
             or op.get("op") not in ("add", "touch", "delete")
-            or op.get("op") != "delete"
-            and not good
+            or not good
         ):
             rejected += 1
             continue
         if op.get("op") == "delete":
+            if not any(_revokes(f, quote, line) for _, quote, _, line in good):
+                rejected += 1
+                continue
             edits.gone(files[k], f, "rules-delete")
             files[k]["facts"].remove(f)
         else:  # a touch, or an add of a rule that is already there

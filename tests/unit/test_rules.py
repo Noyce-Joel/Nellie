@@ -231,9 +231,7 @@ def test_pinned_and_hand_edited_rules_are_never_touched():
     gp = os.path.join(d, disk.RULES_MD)
     write(gp, disk.read(gp).replace("Mine now.", "Edited by hand."))
     ops = [
-        {"op": "delete", "id": "r13"},
-        {"op": "delete", "id": "r14"},
-        {"op": "delete", "id": "r3"},
+        *[{"op": "delete", "id": i, "quotes": [q("revoke", f"Please remove rule {i}")]} for i in ("r13", "r14", "r3")],
         {
             "op": "add",
             "text": "Explain in plain English.",
@@ -241,7 +239,8 @@ def test_pinned_and_hand_edited_rules_are_never_touched():
             "quotes": [q("aaaa1111", "explain it in plain English"), q("bbbb2222", "in really plain English")],
         },
     ]
-    assert rules.commit(d, ops, LINES, "2026-11-11", at(d, "app")) == (2, 2), "the two locked deletes are refused"
+    lines = dict(LINES, revoke=("app", ["Please remove rule r13", "Please remove rule r14", "Please remove rule r3"]))
+    assert rules.commit(d, ops, lines, "2026-11-11", at(d, "app")) == (2, 2), "the two locked deletes are refused"
     g = rules_in(d)
     assert g["Pinned rule."][0] == "rule" and g["Edited by hand."][0] == "rule" and "Rule number 3." not in g, g
     assert all(v[0] == "rule" for v in g.values()) and len(g) == 15, ("nothing is demoted", g)
@@ -342,3 +341,39 @@ def test_user_words_drop_an_agents_brief_and_pasted_text():
         "U: Background (from the session that started this one): more\nU: <task-notification>x</task-notification>\n"
     )
     assert memory.user_words(conv) == ["keep it short please", "see this ok?"], memory.user_words(conv)
+
+
+def test_a_model_delete_requires_a_user_quote_about_the_learned_rule():
+    d = rstore(tempfile.mkdtemp(), ['- [r6] 2026-11-01 · Always use the formatter. · "use the formatter" [aaaa1111]'])
+    here = at(d, "app")
+    revoke = "Please drop the rule about the formatter"
+    lines = {
+        "thread": (
+            "app",
+            [
+                revoke,
+                "Always use the formatter.",
+                "don't delete rule r6",
+                "Remove rule r7 about the formatter",
+                "write a meeting summary",
+                "Delete rule r6?",
+            ],
+        )
+    }
+    remove = {"op": "delete", "id": "r6"}
+    for quotes in (
+        [],
+        [q("thread", "Please drop")],
+        [q("other", revoke)],
+        [q("thread", "Always use the formatter.")],
+        [q("thread", "delete rule r6")],
+        [q("thread", "Delete rule r6")],
+        [q("thread", "Remove rule r7 about the formatter")],
+        [q("thread", "no more formatter")],
+        [q("thread", "write a meeting summary")],
+    ):
+        assert rules.commit(d, [dict(remove, quotes=quotes)], lines, "2026-11-12", here) == (0, 1)
+        assert "Always use the formatter." in rules_in(d)
+    op = dict(remove, quotes=[q("thread", revoke)])
+    assert rules.commit(d, [op], lines, "2026-11-12", here) == (1, 0)
+    assert not rules_in(d)

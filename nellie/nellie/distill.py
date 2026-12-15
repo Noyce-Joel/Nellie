@@ -43,7 +43,8 @@ refused. text: an imperative that starts with a verb, <= 20 words. basis: "told"
 as standing: always, never, from now on), "corrected" (the user rejects what the agent did and the fix
 will apply again) or "asked" (a manner asked for inside a request). kind: "communication" (how to write or explain to
 the user), "workflow" (how to work in general) or "codebase" (a repo and its tools). A rule already in
-RULES said again: touch it with its quote. When unsure, it is a decision; never file one statement as both. A convention or choice for
+RULES said again: touch it with its quote. Delete a rule only if the user revokes it, quoting their words naming
+the rule or its id. When unsure, it is a decision. Never file one statement as both. A convention or choice for
 this codebase ("this repo uses yarn 4") is a decision; next steps are open. Word decisions and gotchas as rules the next session can act on ("Prod data:
 use the read replica, not a local copy").
 A decision or gotcha add needs topic: a slug (a-z, 0-9, -) from TOPIC INDEX when one fits, at most one new slug per
