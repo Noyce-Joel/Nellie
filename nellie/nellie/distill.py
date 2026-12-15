@@ -1,6 +1,5 @@
 """One distill step: prepare a snapshot, call the model once, commit its ops to memory."""
 
-import datetime as dt
 import json
 import os
 import re
@@ -159,7 +158,7 @@ def commit(
     text, used, dist, _ = pending or archive.pending_text(entry)
     src = "consolidate" if text == "<consolidate/>" else "distill"  # how trash.md names what its ops took
     start, end = entry.get("seg_from") or entry.get("started"), entry.get("last_activity")
-    today = (end or dt.datetime.utcnow().isoformat())[:10]
+    today = archive.source_day(entry, used)
     pdir = os.path.dirname(memory_path)
     edits.settle_all([pdir], today)  # your edits first: a line you changed is pinned before any op, in every file
     tombs = edits.tombstones(memory_path)
@@ -186,8 +185,9 @@ def commit(
     both = [o for o in ops if o not in rops and o.get("op") == "add" and edits.repeats(str(o.get("text") or ""), said)]
     ops = [o for o in ops if o not in rops and o not in about and o not in both]  # one statement, filed once: the rule
     every = memory.pages(pdir)
+    flat = memory.parse(disk.read(memory_path))["facts"]
     old = set(every)
-    have, todo, moved = set(old), {}, {}
+    have, todo, moved, refused = set(old), {}, {}, 0
     for o in ops:  # each op to the file that holds its fact (none sent: memory.md, which refuses it)
         p, f = sent.get(o.get("id"), (memory_path, None))
         if (
@@ -204,25 +204,41 @@ def commit(
             have.add(s)
             to = os.path.join(pdir, "topics", s + ".md")
             if o["op"] == "add":  # to the page that already holds this fact in other words, if one does (_twin)
+                words = memory.clip_words(o.get("text", ""), memory.MAX_WORDS, True)
+                twin = edits.repeats(words, [x for x in flat if x["type"] == o["type"]])
+                if twin and twin["date"] > today:  # legacy decision awaiting its first move off memory.md
+                    refused += 1
+                    continue
                 p = next(
                     (
                         os.path.join(pdir, "topics", x + ".md")
                         for x, m in every.items()
                         if edits.repeats(
-                            memory.clip_words(o.get("text", ""), memory.MAX_WORDS, True),
+                            words,
                             [y for y in m["facts"] if y["type"] == o["type"]],
                         )
                     ),
                     to,
                 )
-            elif to != p and any(
-                x["id"] == f["id"] and x["text"] == f["text"] and not x.get("pin")  # a pinned line stays put
-                for x in memory.parse(disk.read(p))["facts"]
-            ):
+            elif to != p:
+                # A move copies first. Check both ends before writing either, including a partial earlier move.
+                current = next((x for x in memory.parse(disk.read(p))["facts"] if x["id"] == f["id"]), None)
+                if (
+                    not current
+                    or current["text"] != f["text"]
+                    or current.get("pin")
+                    or current["date"] > today
+                    or any(
+                        x["id"] == f["id"] and (x.get("pin") or x["date"] > today)
+                        for x in every.get(s, {}).get("facts", [])
+                    )
+                ):
+                    refused += 1
+                    continue
                 moved.setdefault(to, []).append(
                     dict(
                         f,
-                        date=max(f["date"], today),
+                        date=current["date"] if src == "consolidate" else today,
                         text=memory.clip_words(o.get("text", ""), whole=True) or f["text"],
                     )
                 )  # a move: copied first, then removed
@@ -238,7 +254,7 @@ def commit(
         seg = "\n".join([f"- {memory.span(start, end)}".rstrip()] + ["  " + x for x in body]) if body else ""
         lines = ([f"Status: {status}"] if status else []) + lines + ([seg] if seg else [])
         disk.atomic_write(entry["archive"], archive.archive_text(archive.header(entry, head), lines, conv))
-    res = [(0, len(about) + len(both))]
+    res = [(0, len(about) + len(both) + refused)]
     if rops and store and text != "<consolidate/>":
         sid, here = archive.session_ref(entry), (os.path.basename(pdir), os.path.join(pdir, disk.RULES_MD))
         res.append(

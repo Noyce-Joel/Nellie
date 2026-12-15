@@ -39,7 +39,9 @@ def lost(before, after, rows):
 
 
 def setup(d):
-    e = captured_entry(d, [rec("user", "the auth work and the deploy " * 30)], "abcd1234-0000")
+    e = captured_entry(
+        d, [rec("user", "the auth work and the deploy " * 30, ts="2026-11-10T10:00:00Z")], "abcd1234-0000"
+    )
     mp = os.path.join(d, "p", "memory.md")
     write(
         mp,

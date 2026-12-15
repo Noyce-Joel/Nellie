@@ -83,7 +83,8 @@ def apply_ops(mem, ops, today, guard=None, floor=0, tombs=(), src="distill"):
     model ran) is dropped, and so is one of a pinned fact, always. New ids start above `floor`. An add or update whose
     text would bring back one of `tombs` (the lines you deleted, tombstones()) is refused and logged. What a delete,
     update or twin takes is noted for the trash as `src`-delete and so on (gone()); a delete with "moved" (distill's
-    move, the text its new page holds) only if that text differs. Returns (applied, rejected)."""
+    move, the text its new page holds) only if that text differs. Older evidence cannot supersede or remove a
+    newer fact. Weekly tidying preserves the dates of decisions and gotchas. Returns (applied, rejected)."""
     by_id = {f["id"]: f for f in mem["facts"]}
     nums = [int(f["id"][1:]) for f in mem["facts"] if f["id"][1:].isdigit()]
     # ponytail: max+1 can reuse a deleted top id; harmless, the model sees current ids only
@@ -127,9 +128,14 @@ def apply_ops(mem, ops, today, guard=None, floor=0, tombs=(), src="distill"):
             if kind == "add" and op.get("type") in ("open", "decision", "gotcha") and text
             else None
         )
+        target = twin if kind == "add" else f
+        if target and target["date"] > today:
+            rejected += 1
+            continue
+        date = target["date"] if target and src == "consolidate" and target["type"] in ("decision", "gotcha") else today
         if twin:  # said again in new words: the stored line is replaced, never doubled
             gone(mem, twin, src + "-twin", twin["id"])
-            twin["text"], twin["date"] = text, max(twin["date"], today)
+            twin["text"], twin["date"] = text, date
         elif kind == "add" and op.get("type") in memory.TYPES and text:
             f = {"id": memory.TYPES[op["type"]][0] + str(next_n), "type": op["type"], "date": today, "text": text}
             next_n += 1
@@ -149,11 +155,11 @@ def apply_ops(mem, ops, today, guard=None, floor=0, tombs=(), src="distill"):
             )
             mem["facts"].remove(f)
             del by_id[f["id"]]
-        elif f and kind == "update" and text:  # dates never move back: an old session caught up late
+        elif f and kind == "update" and text:
             gone(mem, f, src + "-update", f["id"])
-            f["text"], f["date"] = text, max(f["date"], today)
+            f["text"], f["date"] = text, date
         elif f and kind == "touch":
-            f["date"] = max(f["date"], today)
+            f["date"] = date
         else:
             rejected += 1
             continue

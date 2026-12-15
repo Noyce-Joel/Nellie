@@ -155,6 +155,12 @@ The agent asks whether the rule is for this project or every project, cuts it to
 
 Each job does one bounded thing and exits, and only one job at a time makes model calls.
 
+When an older session catches up, it cannot replace, move or delete a fact with a later date. Nellie uses
+the earliest day in the excerpt for this comparison and for new facts. For older or edited archives without
+reliable day boundaries it uses the session start. A summary covering multiple days can therefore date a
+choice early. Two changes on the same day still follow processing order. Weekly tidying keeps the original
+dates of decisions and gotchas.
+
 ### What's on disk
 
 ```text

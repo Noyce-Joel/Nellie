@@ -13,6 +13,7 @@ from support import (
     distill_answer,
     distill_step,
     fake_claude,
+    page,
     process,
     profile_session,
     rec,
@@ -47,7 +48,7 @@ def test_process_with_fake_claude():
     off = process(tx, mp, "~/repo", lp, claude_bin=fake)
     assert off == os.path.getsize(tx)
     md = open(mp).read()
-    assert "- [o1] 2026-11-04 · ship PR" in md and "built core" not in md, md
+    assert "- [o1] 2026-11-03 · ship PR" in md and "built core" not in md, md
     assert "Status: built core" in open(glob.glob(os.path.join(d, "p", "sessions", "*.md"))[0]).read()
     assert (
         "[s1]: built core"
@@ -378,3 +379,54 @@ def test_what_the_project_is_is_asked_once():
     assert distill.prepare(e, mp, "~/r", facts=facts)["facts"] == "", "you described it: not asked"
     write(mp, "# Memory: r\n\n## Overview\n- [v2] 2026-11-03 · Test: pnpm test.\n\n## Open work\n")
     assert distill.prepare(e, mp, "~/r", facts=facts)["facts"] == facts, "a counted line is not a description"
+
+
+def test_catching_up_cannot_rewrite_move_touch_or_delete_a_newer_choice():
+    d = tempfile.mkdtemp()
+    mp = os.path.join(d, "p", "memory.md")
+    newer = "Use port 4000 for local preview builds during integration testing."
+    old = newer.replace("4000", "3000")
+    write(mp, "# Memory: repo\n\n## Open work\n- [o2] 2026-12-13 · You: Verify port 4000.\n")
+    pg = page(d, "preview")
+    write(pg, f"## Decisions\n- [d1] 2026-12-13 · {newer}\n")
+    e = captured_entry(d, [rec("user", old, ts="2026-11-15T09:00:00Z")])
+    prep = distill.prepare(e, mp)
+    # A new turn arrives before the call over the older excerpt returns.
+    tx = os.path.join(d, "s1.jsonl")
+    with open(tx, "a") as f:
+        f.write(rec("user", "Switch to 5000", ts="2026-12-14T09:00:00Z") + "\n")
+    capture(e, tx, os.path.join(d, "p", "sessions"))
+    ops = [
+        dict(op="add", type="decision", text=old, topic="other"),
+        dict(op="update", id="d1", text=old, topic="other"),
+        dict(op="update", id="d1", text=old),
+        dict(op="touch", id="d1"),
+        dict(op="delete", id="d1"),
+        dict(op="delete", id="o2"),
+    ]
+    assert distill.commit(e, mp, {"ops": ops}, prep["snap_md"], prep["pending"], sent_pages=prep["pages"]) == (0, 6)
+    assert texts(pg) == [newer] and "2026-12-13" in disk.read(pg)
+    assert "4000" in disk.read(mp) and not os.path.exists(page(d, "other"))
+    assert not os.path.exists(os.path.join(d, "p", disk.TRASH))
+    assert distill_answer(e, mp, [dict(op="update", id="d1", text="Switch to 5000")])[0] == (1, 0)
+    assert "[d1] 2026-12-14 · Switch to 5000" in disk.read(pg)
+
+
+def test_old_chunk_in_a_multiday_log_does_not_inherit_the_latest_date():
+    d = tempfile.mkdtemp()
+    e = captured_entry(
+        d,
+        [
+            rec("user", "work " * 800, ts="2026-11-15T09:00:00Z"),
+            rec("user", "today", ts="2026-12-14T09:00:00Z"),
+        ],
+    )
+    mp = os.path.join(d, "p", "memory.md")
+    new = "Use port 4000 for local preview builds during integration testing."
+    write(mp, f"## Decisions\n- [d1] 2026-12-13 · {new}\n")
+    pending = archive.pending_text(e, 200)
+    assert "today" not in pending[0]
+    out = {"ops": [dict(op="add", type="decision", text=new.replace("4000", "3000"), topic="preview")]}
+    assert distill.commit(e, mp, out, disk.read(mp), pending) == (0, 1)
+    assert not os.path.exists(page(d, "preview"))
+    assert archive.source_day(e, archive.pending_text(e)[1]) == "2026-12-14"

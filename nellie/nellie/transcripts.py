@@ -219,24 +219,30 @@ def _shrink_record(r, results):
     return out
 
 
-def shrink(lines, results=0, sid=None, excludes=(), context=None):
+def shrink(lines, results=0, sid=None, excludes=(), context=None, days=None):
     """Transcript JSONL lines -> redacted 'U:/A:/T:/E:/S:' entries, one per line plus indented continuations. S: is a
     subagent's final report (_report). Drops thinking, tool output, meta, sidechains (a subagent's own transcript), and
     records that aren't this session's own (_own). results > 0 also keeps
     each successful tool result as 'R:', cut to that many chars (the archive's copy). A record that can't be read is
-    skipped, so one bad line never stalls a session."""
-    out = []
+    skipped, so one bad line never stalls a session. Optionally record each change of day at its output offset."""
+    out, offset = [], 0
     for r in records(lines, context):
         if r.get("type") not in ("user", "assistant") or r.get("isSidechain") or r.get("isCompactSummary"):
             continue
         if not _own(r, sid, excludes):
             continue
         try:
+            before = len(out)
             report = _report(r)
             if report is not None:
                 out += [_entry("S", report.strip(), SUBAGENT_CHARS)] * bool(report.strip())
             elif not r.get("isMeta"):
                 out += _shrink_record(r, results)
+            if days is not None and len(out) > before:
+                stamp = r.get("timestamp")
+                if local(stamp) and (not days or days[-1][1] != stamp[:10]):
+                    days.append([offset, stamp[:10]])
+                offset += sum(len(line) + 1 for line in out[before:])
         except Exception:  # noqa: BLE001 - malformed record: drop it, keep the rest
             continue
     return "\n".join(out)

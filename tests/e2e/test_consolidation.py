@@ -362,7 +362,7 @@ def test_a_sessions_rule_goes_to_its_project_and_a_hand_written_rule_is_never_to
     ), out["a"][:300]
     assert "pushing to main" not in out["b"] and not out["b_has"], "repo B never sees repo A's rule"
     assert (
-        '· Ask before pushing to main. · "never push to main without asking" [sa] · told\n' in out["rules"]
+        '· Ask before pushing to main. · "never push to main without asking" [claude-sa] · told\n' in out["rules"]
         and "Invented" not in out["rules"]
     ), out["rules"]
     assert out["ledger"] == ["ok", "ok"], ("no call beyond the two distills", out["ledger"])

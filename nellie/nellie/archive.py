@@ -93,6 +93,7 @@ def heal(entry):
     n = conv_len(entry["archive"]) if entry.get("archive") else 0
     if n == entry["conv_len"]:
         return None
+    entry.pop("days", None)  # an edit invalidated the offsets, so fall back to the session start
     old = entry["conv_len"]  # a deletion moves `distilled` back by its length: nothing that waits is lost
     entry.update(
         conv_len=n,
@@ -136,6 +137,7 @@ def _archive_for_append(entry, sessions_dir):
         compacted=False,
         gen=entry.get("gen", 0) + 1,
     )
+    entry.pop("days", None)
     # Prefer a modern file. Reuse a short legacy name only when its full header matches unambiguously.
     path = None
     for name in (session_ref(entry), sid8(entry)):
@@ -174,7 +176,8 @@ def capture_text(entry, transcript, excludes=(), limit=None):
     meta["session_id"] = sid or "log-" + hashlib.sha256(os.fsencode(transcript)).hexdigest()
     if not entry["cap_offset"] and transcripts.client_of(transcript) == "codex":
         meta["client"] = "codex"
-    text = transcripts.shrink(lines, ARCHIVE_RESULT_CHARS, sid, excludes, context)
+    meta["days"] = []
+    text = transcripts.shrink(lines, ARCHIVE_RESULT_CHARS, sid, excludes, context, meta["days"])
     if context:
         # Never persist an excluded folder's name. Keep skipping until Codex supplies a new turn context.
         if not transcripts._own(context, None, excludes):
@@ -202,9 +205,23 @@ def capture_commit(entry, text, off, meta, sessions_dir):
         path = _archive_for_append(entry, sessions_dir)
         with open(path, "a", encoding="utf-8", errors="replace", newline="") as f:
             f.write(text + "\n")
+        days = entry.setdefault("days", [])
+        for offset, day in meta.get("days", []):
+            if not days or days[-1][1] != day:
+                days.append([entry["conv_len"] + offset, day])
         entry["conv_len"] += len(text) + 1
     entry["cap_offset"] = off
     return True
+
+
+def source_day(entry, used):
+    """Oldest dated evidence in the excerpt. A newer turn captured during the call cannot redate its answer.
+    Legacy and edited archives without reliable offsets fall back to the session's first known day."""
+    start = entry["distilled"]
+    days = entry.get("days", [])
+    first = next((day for offset, day in reversed(days) if offset <= start), None)
+    first = first or (entry.get("started") or entry.get("last_activity") or disk.utc_today())[:10]
+    return min([first] + [day for offset, day in days if start < offset < start + used])
 
 
 def wait_for_final(transcript, message, timeout=5.0):

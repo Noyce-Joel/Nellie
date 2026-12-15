@@ -188,6 +188,7 @@ def _apply_rules(files, locked, ops, lines, today, here, floor=0, tombs=None):
                 continue
         if (
             f is None
+            or f["date"] > today
             or (k, f["id"]) in locked
             or op.get("op") not in ("add", "touch", "delete")
             or op.get("op") != "delete"
