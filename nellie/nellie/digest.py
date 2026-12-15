@@ -294,6 +294,22 @@ def _session_lines(mem, live, now):
     most 3) go first, with what isn't summarized yet and where it is; never their prompts."""
     day, out = dt.datetime.utcfromtimestamp(now - 86400).date().isoformat(), []
     ss = sorted(reversed(mem["sessions"]), key=lambda s: s["date"], reverse=True)  # a late distill's old line too
+    # Two UUIDv7 threads often share their first eight characters. Use the archive key only when
+    # the short label is ambiguous, so a checkout can hide its own card without hiding its neighbour.
+    paths = {}
+    for s in ss:
+        paths.setdefault(s.get("sid"), set()).add(s.get("archive"))
+    for e in live[:3]:
+        paths.setdefault(archive.sid8(e), set()).add(e.get("archive"))
+
+    def label(short, path):
+        if path and len(paths[short]) > 1:
+            name = os.path.basename(path)
+            match = re.fullmatch(r"\d{4}-\d{2}-\d{2}-((?:codex|claude)-[a-zA-Z0-9_~-]+)\.md", name)
+            if match:
+                return match[1]
+        return short
+
     for e in live[:3]:
         s = next(
             (s for s in ss if s.get("session_id") == archive.session_id(e) and s.get("archive") == e.get("archive")),
@@ -303,7 +319,7 @@ def _session_lines(mem, live, now):
         t, span = transcripts.local(e.get("last_activity")), memory.span(e.get("started"), e.get("last_activity"))
         span = span or (f"{t:%H:%M}" if t else "")  # a start that can't be read never hides the last activity
         out.append(
-            f"- {f'{t:%Y-%m-%d}' if t else '-'} {transcripts.branch(e.get('branch')) or '-'} [{archive.sid8(e)}]: "
+            f"- {f'{t:%Y-%m-%d}' if t else '-'} {transcripts.branch(e.get('branch')) or '-'} [{label(archive.sid8(e), e.get('archive'))}]: "
             + (f"{s['text']} · " if s else "")
             + f"active{' ' + span if span else ''} · "
             f"+{e['conv_len'] - e['distilled']:,} chars since its last summary · "
@@ -312,5 +328,10 @@ def _session_lines(mem, live, now):
     n = min(8, max(5, len(out) + sum(s["date"] >= day for s in ss)))
     return (
         out
-        + [f"- {s['date']} {s['branch']}" + (f" [{s['sid']}]" if s.get("sid") else "") + f": {s['text']}" for s in ss]
+        + [
+            f"- {s['date']} {s['branch']}"
+            + (f" [{label(s['sid'], s.get('archive'))}]" if s.get("sid") else "")
+            + f": {s['text']}"
+            for s in ss
+        ]
     )[:n]

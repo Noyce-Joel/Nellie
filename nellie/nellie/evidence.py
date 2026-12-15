@@ -1,0 +1,269 @@
+"""A pointer into the redacted Conversation, plus the checkout as observed at capture.
+
+No conversation copy or model-written source IDs. Offsets count bytes back from EOF, so prepending a
+segment card cannot move an anchor. The newest 48 KiB of this thread is the only source for a handoff.
+"""
+
+import hashlib
+import json
+import os
+import re
+import stat
+
+from nellie import archive, disk, memory, redact, transcripts
+
+TAIL = 48 << 10
+WINDOW = 7 * 86400
+MAX_FILES = 4
+PATH = re.compile(r"(?<![\w./~-])/?(?:[\w.-]+/){0,16}[\w-]+(?:\.[\w-]+)+(?![\w/-]|\.[\w.])")
+OID = re.compile(r"[a-f0-9]{40}(?:[a-f0-9]{24})?")
+
+
+def _read(path, n=512):
+    try:
+        if stat.S_ISREG(os.stat(path, follow_symlinks=False).st_mode):
+            with open(path, encoding="utf-8", errors="replace") as f:
+                return f.read(n).strip()
+    except OSError:
+        pass
+    return ""
+
+
+def checkout(cwd):
+    """The actual checkout, distinct from the common repo projects.py uses. No checkout commands or hooks."""
+    here = tree = os.path.realpath(cwd)
+    while tree != "/" and not os.path.exists(os.path.join(tree, ".git")):
+        tree = os.path.dirname(tree)
+    if tree == "/":
+        return here, "", ""
+    gd = os.path.join(tree, ".git")
+    if os.path.isfile(gd):
+        link = _read(gd)
+        if not link.startswith("gitdir: "):
+            return tree, None, ""
+        gd = os.path.join(tree, link[8:])
+    ref = _read(os.path.join(gd, "HEAD"))
+    if OID.fullmatch(ref):
+        return tree, "detached@" + ref, ref
+    if not ref.startswith("ref: refs/heads/") or ".." in ref or redact.redact(ref) != ref:
+        return tree, None, ""
+    common = os.path.join(gd, _read(os.path.join(gd, "commondir")) or ".")
+    name = ref[5:]
+    oid = _read(os.path.join(common, name))
+    if not oid:
+        for row in _read(os.path.join(common, "packed-refs"), 65536).split("\n"):
+            if row.endswith(" " + name):
+                oid = row.split(" ")[0]
+                break
+    return tree, name[11:], oid if OID.fullmatch(oid) else ""
+
+
+def stamp(tree, rel, excludes):
+    """Cheap change detector for ordinary repo-relative files. Never open the file or follow a link."""
+    if not PATH.fullmatch(rel) or os.path.isabs(rel) or ".." in rel.split("/"):
+        return None
+    path = os.path.join(tree, rel)
+    if os.path.realpath(path) != path or transcripts.under(path, excludes):
+        return None
+    try:
+        s = os.stat(path, follow_symlinks=False)
+    except FileNotFoundError:
+        return []
+    except OSError:
+        return None
+    return [s.st_mtime_ns, s.st_size] if stat.S_ISREG(s.st_mode) else None
+
+
+def fingerprint(data):
+    return hashlib.sha256(data).hexdigest()[:24]
+
+
+def checkpoint(entry, text, meta, excludes):
+    """Taken outside the state lock. A capture can span slices, or end with just a final assistant message."""
+    cwd = entry.get("start")
+    if not cwd or not transcripts.local(meta.get("ended")) or transcripts.under(cwd, excludes):
+        return None
+    tree, branch, head = checkout(cwd)
+    if branch is None or transcripts.under(tree, excludes):
+        return None
+    observed = meta.get("branch")
+    if observed and branch and not branch.startswith("detached@") and observed != branch:
+        return None  # a delayed capture after a branch switch cannot safely assign the work
+    last = meta.get("cwd") or entry.get("last_cwd") or cwd
+    if last != cwd and checkout(last)[0] != tree:
+        return None
+    older = entry.get("handoff") or {}
+    raw = (text + "\n").encode("utf-8", errors="replace")
+    pairs = []
+    if len(raw) < TAIL and older.get("tree") == tree and older.get("branch") == branch:
+        previous = _tail(entry)
+        if previous:
+            raw = previous + raw
+            pairs = older.get("tools", [])
+    # Keep bounded opaque correlation keys only, never a tool input, output or host-supplied tool ID.
+    pairs = (
+        pairs + [fingerprint(i.encode()) if isinstance(i, str) and i else "" for i in meta.get("tool_ids", [])[-24:]]
+    )[-24:]
+    if len(raw) > TAIL:
+        # Discard a partial first line. Even an indented continuation could otherwise look like a speaker.
+        raw = raw[-TAIL:].partition(b"\n")[2]
+    if not raw:
+        return None
+    paths = {}
+    mentions = "\n".join(line for line in raw.decode("utf-8").split("\n") if not line.startswith(("R: ", "E: ")))
+    for name in PATH.findall(mentions)[-24:][::-1]:
+        name = name.removeprefix(tree + "/")
+        if name not in paths and (info := stamp(tree, name, excludes)):
+            paths[name] = info
+        if len(paths) == MAX_FILES:
+            break
+    return {
+        "tree": tree,
+        "branch": branch,
+        "head": head,
+        "time": meta["ended"],
+        "files": paths,
+        "size": len(raw),
+        "hash": fingerprint(raw),
+        "tools": pairs,
+    }
+
+
+def _tail(entry):
+    mark = entry["handoff"]
+    if not archive.owns(entry, entry.get("archive")):
+        return b""
+    with open(entry["archive"], "rb") as f:
+        size = mark["size"]
+        if not 0 < size <= TAIL:
+            return b""
+        f.seek(-size, os.SEEK_END)
+        tail = f.read(size)
+    return tail if fingerprint(tail) == mark["hash"] else b""
+
+
+def rows(entry):
+    """Only whole archived entries, with byte positions from the end. Reject a changed or ambiguous source."""
+    tail = _tail(entry)
+    size = len(tail)
+    out = []
+    for raw in tail.split(b"\n")[:-1]:
+        line = raw.decode("utf-8", errors="replace")
+        if line.startswith("  ") and out:
+            out[-1][2] += "\n" + line[2:]
+        elif re.match("^[UATERS]: ", line):
+            out.append([size, line[0], line[3:]])
+        size -= len(raw) + 1
+    return out
+
+
+def anchor(row):
+    return [row[0], fingerprint(row[2].encode())]
+
+
+def _supports(row, quote, note, excerpt):
+    """Reject unrelated quotes, invented numbers and evidence from a turn outside this model input."""
+    if quote not in row[2] or row[1] + ": " + row[2].replace("\n", "\n  ") not in excerpt:
+        return False
+    sentence = next((s for s in re.split(r"(?<=[.!?])\s+|\n", row[2]) if quote in s), "")
+    if not sentence or sentence.endswith("?"):
+        return False
+    # Include the surrounding sentence. A quote cut just after "don't" must not assert permission.
+    deny = r"(?i)\b(?:not|never|no|avoid|without|unless|forbid|skip)\b|n['’]t\b"
+    if set(re.findall(deny, sentence.lower())) != set(re.findall(deny, note.lower())):
+        return False
+    terms = set(memory.terms(quote))
+    if quote.casefold() not in note.casefold() and len(terms.intersection(memory.terms(note))) < 2:
+        return False
+    return set(re.findall(r"\b\d+\b", note)) <= set(re.findall(r"\b\d+\b", sentence))
+
+
+def link(entry, ops, memory_path, written, text):
+    """Only cite a committed fact if the model's quote belongs to the right speaker in this excerpt.
+    Verify the *stored* text and file. A rejected, deleted, unfiled or subsequently replaced op is no proof."""
+    mark = entry.get("handoff")
+    if not mark or not any(op.get("quote") for op in ops):
+        return
+    source = rows(entry)
+    files = {}
+    for op in reversed(ops):
+        q = op.get("quote")
+        if op.get("op") not in ("add", "update") or not isinstance(q, str) or len(q.strip()) < 8:
+            continue
+        kind = op.get("type") or {"d": "decision", "o": "open"}.get(str(op.get("id"))[:1])
+        if kind not in ("decision", "open") or kind in mark or q not in text:
+            continue
+        scope = source if kind == "decision" else source[-1:]  # an earlier plan may have been carried out
+        want = memory.clip_words(op.get("text", ""), whole=True)
+        roles = "U" if kind == "decision" else "UA"
+        row = next((r for r in reversed(scope) if r[1] in roles and _supports(r, q, want, text)), None)
+        if not row:
+            continue
+        for path in [memory_path] if kind == "open" else written:
+            if path not in files:
+                files[path] = memory.parse(disk.read(path))["facts"]
+            for f in files[path]:
+                if f["type"] != kind or f.get("pin") or op.get("id") and op["id"] != f["id"]:
+                    continue
+                value = f["text"]
+                if kind == "open" and not value.startswith("Agent: "):
+                    continue
+                if value == want or kind == "open" and value == "Agent: " + want:
+                    mark[kind] = {
+                        "path": os.path.relpath(path, os.path.dirname(memory_path)),
+                        "id": f["id"],
+                        "hash": fingerprint(value.encode()),
+                        "source": anchor(row),
+                        "at": row[2].index(q),
+                    }
+                    break
+            if kind in mark:
+                break
+
+
+# Summarize an observed result, never send raw tool output. A successful tool call alone proves no test passed.
+TEST = re.compile(r"(?:(?:uv run|python3? -m) )?(?:pytest|unittest)|(?:npm|pnpm|yarn|cargo|go) test|(?:jest|vitest)")
+COUNTS = re.compile(r"\b\d+ (?:failed|passed|skipped|errors?|xfailed|xpassed)\b")
+
+
+def checks(source, tools):
+    """Two latest test results tied to their actual tool calls. Unknown/missing IDs never count."""
+    calls, found = {}, {}
+    records = [row for row in source if row[1] in ("T", "R", "E")]
+    for key, row in zip(tools[-len(records) :], records[-len(tools) :]):
+        if not key:
+            continue
+        _, role, value = row
+        if role == "T":
+            calls[key] = row if key not in calls else None
+            continue
+        call = calls.pop(key, None)
+        if not call:
+            continue
+        tool, _, cmd = call[2].partition(" ")
+        cwd = ""
+        if tool in ("exec_command", "shell_command"):
+            try:
+                obj = json.loads(cmd)
+            except ValueError:
+                continue
+            if not isinstance(obj, dict):
+                continue
+            cmd = obj.get("cmd") or obj.get("command")
+            cwd = str(obj.get("workdir") or obj.get("cwd") or "")
+        elif tool != "Bash":
+            continue
+        if not isinstance(cmd, str) or not re.fullmatch(r"[\w :./=-]{1,160}", cmd):
+            continue
+        test = TEST.match(cmd)
+        if not test or cmd[test.end() : test.end() + 1] not in ("", " "):
+            continue
+        counts = ", ".join(COUNTS.findall(value)[:4])
+        code = re.search(r"\b(?:Process exited with code|Exit code:?)[ ]+(\d{1,3})\b", value)
+        exit_info = "exit " + code[1] if code else "tool error" if role == "E" else ""
+        result = ", ".join(x for x in (counts, exit_info) if x)
+        # The latest retry supersedes an older failure only for the same command and working directory.
+        found.pop((cmd, cwd), None)
+        if result:
+            found[cmd, cwd] = (call, row, cmd, result)
+    return list(found.values())[-2:]
