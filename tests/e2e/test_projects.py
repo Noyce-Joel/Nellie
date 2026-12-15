@@ -400,3 +400,19 @@ def test_a_second_clone_gets_the_first_ones_memory_at_its_first_session_start():
         ["/usr/bin/python3", "-I", os.path.join(PLUGIN, "nellie"), "projects"], capture_output=True, text=True, env=e
     ).stdout
     assert said.startswith("live") and os.path.realpath(clone) in said and os.path.realpath(repo) in said, said
+
+
+def test_filesystem_root_has_one_stable_key_without_reusing_legacy_folders():
+    out = drive(r"""
+        import subprocess
+        paths = nellie.config.PATHS
+        old = [("/", ""), ("/", "-2"), ("/", "-3"), ("/filesystem-root", "filesystem-root")]
+        nellie.disk.atomic_write(paths, "".join(f"{p}\t{k}\n" for p, k in old))
+        keys = [os.path.basename(nellie.projects.project_dir("/")) for _ in range(3)]
+        assert keys == ["filesystem-root-2"] * 3
+        assert sorted(nellie.projects.rows()) == sorted(old + [("/", keys[0])])
+        sh = subprocess.run(["/bin/sh", os.path.join(sys.argv[1], "hook.sh"), "--key"], cwd="/",
+                            capture_output=True, text=True, check=True)
+        print(json.dumps(sh.stdout.splitlines()))
+    """)
+    assert out == ["/", "filesystem-root-2"], out

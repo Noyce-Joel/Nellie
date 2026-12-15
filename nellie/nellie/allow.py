@@ -133,10 +133,15 @@ def allow():
             return False  # tabs, newlines, other controls and non-ASCII: whitespace Python and the shell split apart
         # `cd <folder> && …`: an existing folder inside memory, given absolutely and without .. (the shell's cd
         # walks .. through a symlink as typed, not as resolved), and && so the rest never runs if the cd fails
-        m = re.match(r"cd ([~/][A-Za-z0-9_./~-]*) && ", cmd)
+        # Only the literal form printed by the digest: an optional unquoted ~/ and one single-quoted
+        # string, with shlex.quote's escape for an apostrophe. Never expand a quoted tilde or accept a substitution.
+        m = re.match(r"""cd ([~/][A-Za-z0-9_./~-]*|(?:~/)?'(?:[^']|'"'"')*') && """, cmd)
         cwd = None
-        if m and ".." not in m.group(1).split("/") and inside(m.group(1)):
-            cwd = os.path.realpath(os.path.expanduser(m.group(1)))
+        if m:
+            folder = shlex.split(m[1])[0]
+            if not (folder.startswith("/") or m[1].startswith("~/")) or ".." in folder.split("/") or not inside(folder):
+                return False
+            cwd = os.path.realpath(os.path.expanduser(folder))
             cwd = cwd if os.path.isdir(cwd) else None
         if m and not cwd:
             return False

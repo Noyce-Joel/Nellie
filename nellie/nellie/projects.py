@@ -108,19 +108,24 @@ def project_dir(root, create=True):
     newline is never written (hook.sh then asks Python at every start).
     ponytail: path keying. A repo that moves or is renamed starts a new project, and its old one stays on disk
     under its old name (`nellie projects` lists it); add a folder identity if moves turn out common."""
-    d = next((k for p, k in rows() if p == root), None)
+
+    def mapped(paths):
+        # Old "/" rows had an empty key, then "-2", "-3" etc. Keep those rows and their folders untouched.
+        return next((k for p, k in paths if p == root and k and not (root == "/" and re.fullmatch(r"-\d+", k))), None)
+
+    d = mapped(rows())
     if d:
         return os.path.join(config.M, "projects", d)
     with schedule.lock():
         have = rows()
-        d = next((k for p, k in have if p == root), None)
+        d = mapped(have)
         org = origin(root) if not d else ""
         same = {k for p, k in have if org and origin(p) == org}  # a second clone of one repo: one memory
         d = d or (same.pop() if len(same) == 1 else None)
         if not d:
-            name, n, taken = root.lstrip("/").replace("/", "-"), 1, {k for _, k in have}
+            name, n, taken = root.lstrip("/").replace("/", "-") or "filesystem-root", 1, {k for _, k in have}
             d = name
-            while d in taken:
+            while d in taken or root == "/" and os.path.lexists(os.path.join(config.M, "projects", d)):
                 n += 1
                 d = f"{name}-{n}"
             if not create and not os.path.isdir(os.path.join(config.M, "projects", d)):

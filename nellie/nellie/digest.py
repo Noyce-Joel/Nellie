@@ -5,6 +5,7 @@ import datetime as dt
 import glob
 import os
 import re
+import shlex
 import time
 
 from nellie import archive, disk, edits, memory, transcripts
@@ -104,9 +105,10 @@ def render(mem, memory_path, budget=4000, live=(), now=None, roots=None, user=No
     leads = [next((f["id"] for f in known if f["id"] in {g["id"] for g in pg[s]["facts"]}), None) for s in big]
     known = [own[i] for i in dict.fromkeys(x for x in leads if x)] + [f for f in known if f["id"] not in leads]
     p = memory.home(pdir)
+    cd = "~/" + shlex.quote(p[2:]) if p.startswith("~/") else shlex.quote(p)
     head = (
         f"Nellie's memory of this repo: {p}/ (memory.md, topics/, sessions/: full conversations). Before your first "
-        f"edit, or saying something doesn't exist or was never decided, run cd {p} && grep -rni --include='*.md' "
+        f"edit, or saying something doesn't exist or was never decided, run cd {cd} && grep -rni --include='*.md' "
         f"'<term>' memory.md topics/ alone in one Bash call (1-3 exact terms)."
     )
     if budget >= ADVICE_MIN:  # how to read the archives; a small digest keeps its room for facts

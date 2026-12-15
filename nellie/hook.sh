@@ -47,7 +47,11 @@ case $1$gated in start|--key|edit|prompt|bash1)
   lookup() {
     key=
     if [ -f "$M/paths.tsv" ]; then
-      while IFS='	' read -r p k; do [ "$p" = "$root" ] && { key=$k; break; }; done < "$M/paths.tsv"
+      while IFS='	' read -r p k; do
+        [ "$p" = "$root" ] && [ -n "$k" ] || continue
+        case "$p:$k" in /:-[0-9]*) continue ;; esac  # legacy numbered folders for /
+        key=$k; break
+      done < "$M/paths.tsv"
     else key=$(printf %s "${root#/}" | tr / -)  # an older store before its first job: the name it had then
     fi
     p="$M/projects/$key"; f="$p/inject.json"
