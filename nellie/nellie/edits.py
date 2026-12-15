@@ -6,6 +6,7 @@ import glob
 import os
 import re
 import sys
+import unicodedata
 
 from nellie import disk, memory
 
@@ -191,14 +192,17 @@ def tombstones(path):
 
 
 def _plain(text):
-    return " ".join(re.findall(r"[a-z0-9]+", memory.rule_of(str(text)).lower()))
+    value = unicodedata.normalize("NFC", memory.rule_of(str(text)).casefold())
+    # Some scripts use combining marks for vowels even in NFC. Dropping them can merge unrelated words.
+    words = "".join(c if c.isalnum() or unicodedata.category(c).startswith("M") else " " for c in value)
+    return " ".join(words.split())
 
 
 def tombstoned(text, tombs):
     """The line you deleted (one of `tombs`) that `text` would bring back, or None: the same words, whatever the case
     and punctuation; a rule's proof is never compared. A re-wording gets through: delete it again."""
     t = _plain(text)
-    return next((old for old in tombs if _plain(old) == t), None)
+    return next((old for old in tombs if _plain(old) == t), None) if t else None
 
 
 def top_id(path):
@@ -282,8 +286,10 @@ def settle_file(path, today):
     if not settle(mem, last, day, path) or disk.stat(path) != before:  # saved again meanwhile: the next pass takes it
         return False
     disk.atomic_write(path, memory.render(mem))
-    if last:
-        disk.atomic_write(disk.last_written_path(path), memory.render(mem))
+    # Record the first adoption too. Without an earlier copy, pre-tagged unpinned lines have unknown
+    # ownership. Keep them out of the baseline so a hand-written rule cannot become model-editable.
+    own = mem if last else dict(mem, facts=[f for f in mem["facts"] if f.get("pin")])
+    disk.atomic_write(disk.last_written_path(path), memory.render(own))
     return True
 
 
