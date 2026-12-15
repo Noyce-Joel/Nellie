@@ -14,7 +14,18 @@ ALARM_S = 0
 
 
 def capture_session(
-    path, sid, key, pdir, excludes, ended=False, claude=None, root=None, compacted=False, reopened=False, start=None
+    path,
+    sid,
+    key,
+    pdir,
+    excludes,
+    ended=False,
+    claude=None,
+    root=None,
+    compacted=False,
+    reopened=False,
+    start=None,
+    defer_render=False,
 ):
     """Register the session if new, then append its new transcript lines to its archive, one committed slice of
     about SLICE_BYTES at a time (a deadline only ever cuts off the tail): read and redact outside the state lock,
@@ -55,6 +66,9 @@ def capture_session(
                 if e["cap_offset"] != snap["cap_offset"]:
                     misses += 1
                     continue
+                # Publish the marker before the slice, even if a racing Stop wins this slice and then dies.
+                with contextlib.suppress(OSError):
+                    disk.atomic_write(inject.render_marker(pdir), "")
                 archive.capture_commit(e, text, off, meta, os.path.join(pdir, "sessions"))
                 config.save(config.STATE2, state)
             schedule.touch_pending()
@@ -75,6 +89,8 @@ def capture_session(
             state["sessions"][path]["compacted"] = state["sessions"][path]["conv_len"]
             config.save(config.STATE2, state)
         schedule.touch_pending()
+    if defer_render:  # hook.sh starts the job with the same event, which renders before it distills
+        return
     with schedule.lock(), contextlib.suppress(OSError, ValueError):  # its live line, at once
         state = schedule.load()
         inject.warn(pdir, projects.root_of(state["sessions"][path]), disk.load(config.STATUS, {}), state)
@@ -212,5 +228,6 @@ def event(seconds, capture=False):
         compacted=ev.get("source") == "compact",
         reopened=name == "SessionStart",
         start=cwd,
+        defer_render=capture and name == "SessionEnd",
     )
     return tp

@@ -15,6 +15,7 @@ from harness import (
     fresh_home,
     nellie,
     run_hook,
+    sessions,
     settle,
     transcript,
 )
@@ -53,6 +54,56 @@ def test_a_capture_puts_a_live_line_in_the_digest():
     )
     assert "PROMPT-TEXT" not in out["before"], "never prompt text"
     assert "[live-1]: built the plugin" in out["after"] and "since its last summary" not in out["after"], out["after"]
+
+
+def test_sync_capture_leaves_rendering_to_the_job_or_the_next_start():
+    """An immediate restart gets the live line even if the host deletes the transcript and the job never runs."""
+    home, repo = fresh_home("immediate")
+    e = env(home=home)
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    for sid in ("cold", "warm"):
+        t = os.path.join(home, sid + ".jsonl")
+        with open(t, "w") as f:
+            f.write(
+                json.dumps(dict(type="user", message=dict(content="TAIL-TEXT"), timestamp=now, cwd=repo, sessionId=sid))
+                + "\n"
+            )
+        event = dict(session_id=sid, transcript_path=t, cwd=repo, hook_event_name="SessionEnd")
+        nellie("capture --sync", json.dumps(event), e, cwd=repo)
+        entry = sessions(home)[t]
+        assert entry["ended"] and entry["cap_offset"] == os.path.getsize(t) and entry["conv_len"] > entry["distilled"]
+        assert open(entry["archive"]).read().count("TAIL-TEXT") == 1
+        assert os.path.exists(os.path.join(home, ".nellie", "pending.stamp"))
+        os.remove(t)
+        project = os.path.join(home, ".nellie", "projects", entry["key"])
+        if sid == "cold":
+            assert not any(
+                os.path.exists(os.path.join(project, x)) for x in ("inject.json", "recall.tsv", "recall.json")
+            )
+        else:
+            assert "[warm]" not in open(os.path.join(project, "inject.json")).read()
+        output = run_hook("start", {"hook_event_name": "SessionStart", "cwd": repo}, e, cwd=repo)
+        ctx = json.loads(output)["hookSpecificOutput"]["additionalContext"]
+        assert f"[{sid}]: active" in ctx and os.path.basename(entry["archive"]) in ctx and "TAIL-TEXT" not in ctx, ctx
+        assert not os.path.exists(os.path.join(project, ".needs-render"))
+        assert os.path.exists(os.path.join(project, "recall.tsv"))
+
+
+def test_deferred_render_publishes_a_warning_for_unreadable_memory():
+    out = drive(r"""
+        import signal
+        r = repo("r")
+        pd = register(transcript("t.jsonl", "s", r, "TURN"), "s", r, ended=True, defer_render=True)
+        marker = nellie.inject.render_marker(pd)
+        assert os.path.isfile(marker)
+        with open(os.path.join(pd, "memory.md"), "wb") as f:
+            f.write(b"\xff")
+        os.chdir(r)
+        nellie.cli.render()
+        signal.alarm(0)
+        print(json.dumps({"warning": inject(pd)["systemMessage"], "pending": os.path.exists(marker)}))
+    """)
+    assert "can't be read" in out["warning"] and not out["pending"], out
 
 
 def test_retry_rewrites_the_digest():
@@ -187,7 +238,11 @@ def test_the_digest_rechecks_pr_and_commit_state():
         sys.stdin = io.StringIO(json.dumps({"session_id": "lp-1", "transcript_path": t, "cwd": lp, "hook_event_name": "SessionEnd"}))
         nellie.cli.capture_cmd(sync=True)
         signal.alarm(0)
-        r["sync"] = [len(calls()) - n, "#1 merged 2026-11-10" in inject(pd)["hookSpecificOutput"]["additionalContext"]]
+        r["sync"] = [len(calls()) - n, not inject(pd)]
+        os.chdir(lp)
+        nellie.cli.render()
+        signal.alarm(0)
+        r["render"] = [len(calls()) - n, "#1 merged 2026-11-10" in inject(pd)["hookSpecificOutput"]["additionalContext"]]
         print(json.dumps(r))
     """)
     assert out["refs"] == [" (#1 merged 2026-11-10) (#2 closed unmerged)", "", ""], out["refs"]
@@ -212,7 +267,8 @@ def test_the_digest_rechecks_pr_and_commit_state():
         "",
         " (#1 merged 2026-11-10)",
     ], out
-    assert out["sync"] == [0, True], ("no run in the --sync capture; the cache still annotates", out["sync"])
+    assert out["sync"] == [0, True], ("no run or render in --sync capture", out["sync"])
+    assert out["render"] == [0, True], ("the deferred render still uses the cached annotation", out["render"])
 
 
 def test_a_job_checks_open_work_against_github_and_writes_the_overview():

@@ -115,25 +115,40 @@ def tracked(root):
     return out if found else None
 
 
-def keys(text, files, names):
-    """The path suffixes a fact's text names that hook.sh matches against the edited file. A path ("lib/x.ts") is
-    its own key unless 2+ tracked files end with it; a bare name ("x.ts") or a stem ("partner-chat") only when exactly
-    one tracked file has it (that file's path is the key), the name is not in CLASH, and no other path in the store
-    shares it. `names`: {lowercased name: the paths the store's facts cite with it}."""
-    out = set()
-    for t in FILE.findall(text):
-        t = re.sub(r"^(\.\.?/)+", "", t)
-        name = t.rsplit("/", 1)[-1].lower()
-        if "/" in t:
-            if files is None or sum(f == t or f.endswith("/" + t) for f in files) <= 1:
-                out.add(t)
-        elif files and name not in CLASH and len(names.get(name, ())) <= 1:
-            hit = [f for f in files if os.path.basename(f).lower() == name]
-            out |= set(hit) if len(hit) == 1 else set()
-    for t in STEM.findall(text.lower()):
-        hit = [f for f in files or () if len(t) >= 8 and os.path.basename(f).lower().split(".")[0] == t]
-        out |= set(hit) if len(hit) == 1 else set()
-    return out
+def keys(texts, files):
+    """Yield the edit keys for each fact. Scan tracked files once, retaining only matches for cited terms.
+    A path is its own key unless multiple files end with it. A bare name or stem needs exactly one file."""
+    mentions, names, wanted = [], {}, set()
+    for text in texts:
+        terms = {t for t in STEM.findall(text.lower()) if len(t) >= 8}
+        for t in FILE.findall(text):
+            t = re.sub(r"^(\.\.?/)+", "", t)
+            name = t.rsplit("/", 1)[-1].lower()
+            names.setdefault(name, set()).add(t)
+            terms.add(t if "/" in t else name)
+        mentions.append(terms)
+        wanted.update(terms)
+
+    matches = {}
+
+    def record(term, key):
+        if term in wanted:
+            matches[term] = key if term not in matches else None  # ambiguous, even if the first was an exact path
+
+    for path in files or ():
+        name = os.path.basename(path).lower()
+        record(name.partition(".")[0], path)
+        if name not in names:
+            continue
+        if name not in CLASH and len(names[name]) == 1:  # no other path in the facts shares this name
+            record(name, path)
+        parts = path.split("/")
+        for i in range(len(parts) - 1):
+            suffix = "/".join(parts[i:])
+            record(suffix, suffix)
+
+    for terms in mentions:
+        yield {k for t in terms if (k := matches.get(t, t if "/" in t else None))}
 
 
 def _item(f):
@@ -154,13 +169,10 @@ def build(pdir, root, facts):
         files = tracked(root)
     except (OSError, ValueError, struct.error):
         files = None
-    names = {}
-    for f in facts:
-        for t in FILE.findall(f["text"]):
-            names.setdefault(t.rsplit("/", 1)[-1].lower(), set()).add(re.sub(r"^(\.\.?/)+", "", t))
+    paths = keys((f["text"] for f in facts), files)
     rows, per, terms = [], {}, {}
-    for i, f in enumerate(facts):
-        for k in sorted(keys(f["text"], files, names)):
+    for i, (f, matches) in enumerate(zip(facts, paths)):
+        for k in sorted(matches):
             if per.setdefault(k, 0) < MAX_ITEMS:
                 per[k] += 1
                 rows.append(f"{k}\t{f['id']}\t{json.dumps(_item(f), ensure_ascii=False)[1:-1]}\n")
