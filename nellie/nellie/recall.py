@@ -12,7 +12,7 @@ import sys
 import time
 from collections import Counter
 
-from nellie import config, disk, projects, redact
+from nellie import config, continuation, disk, projects, redact
 
 MAX_ITEMS, MAX_BYTES, ITEM_BYTES = 3, 600, 165
 EDIT_HEAD = "Notes from past sessions that name this file (Nellie). Check them before you edit it:"
@@ -189,14 +189,27 @@ def build(pdir, root, facts):
             os.remove(p)
 
 
+def _emit(text):
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}}))
+
+
 def prompt(key):
-    """UserPromptSubmit: up to 3 facts whose identifiers the prompt names, if their rarity among the store's facts
+    """UserPromptSubmit: answer an explicit pickup request even before recall.json exists.
+    Otherwise, up to 3 facts whose identifiers the prompt names, if their rarity among the store's facts
     (the sum of 1/df, df the facts with that identifier) reaches MIN_SCORE, else nothing. Ranked by it x1.25 for a
     decision, x down to half for age: these break ties, they never let a weak match through."""
     try:
         ev = json.load(sys.stdin)
-        sid = str(ev.get("session_id") or "")
-        if not key or not re.fullmatch(r"[\w-]+", sid) or projects.hook_blocked(key, ev):
+        if not isinstance(ev, dict) or not key or os.path.basename(key) != key or key in (".", ".."):
+            return
+        sid = ev.get("session_id") or ""
+        if not re.fullmatch(r"[\w-]+", sid) or projects.hook_blocked(key, ev):
+            return
+        source = continuation.request(ev.get("prompt"))
+        if source:
+            text = continuation.context(key, ev, source)
+            if text:
+                _emit(text)
             return
         index = os.path.join(config.M, "projects", key, "recall.json")
         if os.path.getmtime(index) < os.path.getmtime(__file__):  # never show indexes built before redaction
@@ -227,8 +240,8 @@ def prompt(key):
             with open(state, "a") as f:
                 f.write("".join(fid + "\n" for _, fid, _ in top))
             text = "\n".join([PROMPT_HEAD] + [x for _, _, x in top])
-            print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}}))
-    except (OSError, ValueError, KeyError, TypeError, IndexError):  # no index yet, a bad payload: say nothing
+            _emit(text)
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError):  # bad index/state or payload
         pass
 
 

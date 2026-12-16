@@ -37,7 +37,7 @@ def _fact(pdir, ref, source):
     return None
 
 
-def _current(pdir, checkout, state, event, now):
+def _current(pdir, checkout, state, event, now, *, source=None):
     """Latest by actual recorded activity, including a resumed old file. Don't fall back past a dismissal,
     a removed archive, a tie, or an unrelated newer task on this checkout."""
     tree, branch, head = checkout
@@ -47,6 +47,14 @@ def _current(pdir, checkout, state, event, now):
         if not mark or entry.get("key") != os.path.basename(pdir):
             continue
         if mark["tree"] != tree or mark["branch"] != branch:
+            continue
+        # A direct pickup request asks for a *previous* session, possibly from a particular client.
+        # At startup the current thread still wins the ranking and suppresses any older handoff.
+        if source and (
+            path == event.get("transcript_path")
+            or entry["sid"] == event.get("session_id")
+            or source not in ("any", entry.get("client", "claude"))
+        ):
             continue
         t = transcripts.local(mark["time"])
         if not t or not 0 <= now - t.timestamp() < evidence.WINDOW:
@@ -58,9 +66,10 @@ def _current(pdir, checkout, state, event, now):
     if not selected:
         return None
     path, entry, _, _ = selected
-    if (
-        entry["handoff"].get("dismissed")
-        or path == event.get("transcript_path")
+    if entry["handoff"].get("dismissed"):
+        return None
+    if not source and (
+        path == event.get("transcript_path")
         or entry["sid"] == event.get("session_id")
         or event.get("source") in ("compact", "resume")
         or not entry["ended"]
@@ -162,20 +171,20 @@ def _build(pdir, selected, excludes):
     return dict(ref=ref, block="\n".join(kept), proofs=proofs, entry=entry, path=path)
 
 
-def _resolve(pdir, cwd, state, checkout, event):
+def _resolve(pdir, cwd, state, checkout, event, *, source=None, build=_build):
     """Read at most one archive tail and the linked fact files. Fail closed on damaged input."""
     excludes = projects.excluded()
     root = projects.repo_root(cwd)
     if projects.ignored(root, cwd) or projects.blocked(os.path.basename(pdir), root, cwd, state):
         return None
-    selected = _current(pdir, checkout, state, event, time.time())
+    selected = _current(pdir, checkout, state, event, time.time(), source=source)
     if selected:
         entry = selected[1]
         tree = entry["handoff"]["tree"]
         paths = [root, entry["start"], tree, entry.get("last_cwd"), event.get("cwd")]
         paths.extend(os.path.join(tree, name) for name in entry["handoff"]["files"])
         if not any(transcripts.under(os.path.realpath(p), excludes) for p in paths if p and excludes):
-            return _build(pdir, selected, excludes)
+            return build(pdir, selected, excludes)
     return None
 
 
