@@ -55,6 +55,12 @@ def test_codex_exec_output_is_traceable_to_the_unmodified_redacted_archive():
     assert "Test output [T/R] · npm test → 1 failed, 3 passed" in context, context
     assert "Test output [T/R] · pytest test_x.py → 1 failed, 2 passed, exit 1" in context, context
     assert "LOCAL-LOG" not in context and "tools.exec_command" not in context
+    event = dict(start, hook_event_name="UserPromptSubmit", prompt="Pick up where Codex left off")
+    out = run_hook("prompt", event, e, cwd=repo, wait=False)
+    pickup = json.loads(out)["hookSpecificOutput"]["additionalContext"]
+    assert "Verify." in pickup and "npm test → 1 failed, 3 passed" in pickup, pickup
+    assert "LOCAL-LOG" not in pickup and "tools.exec_command" not in pickup and "hide me" not in pickup
+    assert len(pickup) <= 620
     why = nellie("why", e=e, cwd=repo)
     assert "T: exec " + call in why and "LOCAL-LOG [private]" in why and "hide me" not in why, why
     assert "T: exec " + pytest.strip() in why and "a02ac3" in why and "a02ac3" not in context, why

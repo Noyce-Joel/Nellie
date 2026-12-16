@@ -3,7 +3,7 @@
 import os
 import stat
 
-from nellie import evidence, transcripts
+from nellie import archive, evidence, transcripts
 
 MAX_BYTES = 4 << 20  # combined budget for this prompt, independent of the number of open threads
 
@@ -56,15 +56,16 @@ def _turn(lines, entry, checkout, excludes):
         stamp = transcripts.local(r.get("timestamp")) or stamp
     if stamp is None:
         return None
-    text = transcripts.shrink(lines, sid=entry["sid"], excludes=excludes, context=dict(context))
+    ids = []
+    text = transcripts.shrink(lines, archive.ARCHIVE_RESULT_CHARS, entry["sid"], excludes, dict(context), tool_ids=ids)
     rows = evidence.parse_rows((text + "\n").encode("utf-8", errors="replace"))
     if evidence.references_excluded(rows, entry, checkout[0], excludes):
         return None
-    return (stamp, rows) if any(evidence.user_request(r) for r in rows) else None
+    return (stamp, rows, evidence.tool_keys(ids)) if any(evidence.user_request(r) for r in rows) else None
 
 
 def latest(state, key, checkout, event, source, excludes, now):
-    """Return (time, client, rows) for the latest uncaptured request. An equal time is ambiguous."""
+    """Return (time, client, rows, tools) for the latest uncaptured request. An equal time is ambiguous."""
     remaining = MAX_BYTES
     last = None
     for path, entry in state.get("sessions", {}).items():
@@ -97,9 +98,9 @@ def latest(state, key, checkout, event, source, excludes, now):
         turn = _turn(_read(path, offset, size), entry, checkout, excludes)
         if not turn or not 0 <= now - turn[0].timestamp() < evidence.WINDOW:
             continue
-        stamp, rows = turn
+        stamp, rows, tools = turn
         if not last or stamp > last[0]:
-            last = stamp, client, rows
+            last = stamp, client, rows, tools
         elif stamp == last[0]:
-            last = stamp, None, None
+            last = stamp, None, None, None
     return last

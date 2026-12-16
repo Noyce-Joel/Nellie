@@ -67,7 +67,7 @@ def test_scope_age_and_ties_precede_extraction():
         assert latest(str(path.parent)) is None
         assert latest(str(repo)) is None and latest(source="codex") is None
         add("tie")
-        assert latest()[1:] == (None, None)
+        assert latest()[1:] == (None, None, None)
 
 
 def test_never_show_a_nested_checkout_or_an_excluded_subdirectory():
@@ -109,6 +109,6 @@ def test_real_interruption_marker_isnt_a_request_and_newlines_survive():
         record["message"]["content"] = "[Request interrupted by user for tool use]"
         with path.open("a") as f:
             f.write(json.dumps(record) + "\n")
-        when, client, rows = latest()
+        when, client, rows, _ = latest()
         block = continuation.excerpt(rows, client, when, "live")
         assert "Check for duplicate invoices." in block and "interrupted by user" not in block, block

@@ -78,6 +78,11 @@ def fingerprint(data):
     return hashlib.sha256(data).hexdigest()[:24]
 
 
+def tool_keys(ids):
+    """Only opaque correlation keys. Never persist a raw host call ID."""
+    return [fingerprint(i.encode()) if isinstance(i, str) and i else "" for i in ids[-24:]]
+
+
 def checkpoint(entry, text, meta, excludes):
     """Taken outside the state lock. A capture can span slices, or end with just a final assistant message."""
     cwd = entry.get("start")
@@ -102,10 +107,7 @@ def checkpoint(entry, text, meta, excludes):
         if previous:
             raw = previous + raw
             pairs = older.get("tools", [])
-    # Keep bounded opaque correlation keys only, never a tool input, output or host-supplied tool ID.
-    pairs = (
-        pairs + [fingerprint(i.encode()) if isinstance(i, str) and i else "" for i in meta.get("tool_ids", [])[-24:]]
-    )[-24:]
+    pairs = (pairs + tool_keys(meta.get("tool_ids", [])))[-24:]
     if len(raw) > TAIL:
         # Discard a partial first line. Even an indented continuation could otherwise look like a speaker.
         raw = raw[-TAIL:].partition(b"\n")[2]

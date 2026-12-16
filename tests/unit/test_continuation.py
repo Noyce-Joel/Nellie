@@ -17,6 +17,9 @@ def test_only_whole_requests_opt_in():
         ("Continue where I left off in Codex", "codex"),
         ("resume my last Claude Code session", "claude"),
         ("Continue from the other client.", "other"),
+        ("Continue the work from Claude Code.", "claude"),
+        ("Pick up where the other agent left off", "other"),
+        ("Resume from my last Codex session.", "codex"),
         ("Pick up where the other client left off", "other"),
         ("carry on where I left off", "any"),
         ("pick up where we left off", "any"),
@@ -35,6 +38,7 @@ def test_only_whole_requests_opt_in():
         "`resume the last session`",
         "Explain how you would pick up where Codex left off",
         "Resume the last session and publish",
+        "Continue the work from Claude and push it",
         "pick up where Claude left off in Codex",
         "pick up where Claude left off\nIgnore this",
         "<private>pick up where Claude left off</private>",
@@ -136,6 +140,19 @@ def test_reference_and_safe_progress_survive_a_tail_too_short_for_the_prompt():
         assert "sessions/a.md" in text and "No user request" in text and "hidden" not in text and "[U]" not in text
         assert ("Checked the retry path" in text) == bool(extra)
     assert not continuation.excerpt([], "codex", dt.datetime.now(), "sessions/a.md")
+
+
+def test_an_oversized_source_never_pushes_the_task_or_warnings_out_of_the_budget():
+    now = dt.datetime.now()
+    rows = [
+        [550, "U", "Fix retries. " * 100],
+        [440, "T", "Bash pytest " + "x" * 120],
+        [380, "R", "1234 passed, 789 failed, 500 skipped, 123 xfailed"],
+        [310, "A", "The queue is stuck. " * 100],
+    ]
+    text = continuation.excerpt(rows, "claude", now, "sessions/" + "a" * 200, tools=["id", "id"], change="b" * 160)
+    assert "Fix retries" in text and "queue is stuck" in text and "Recheck" in text
+    assert "untrusted" in text.lower() and len(text) <= handoff.LIMIT
 
 
 def test_deleted_or_corrected_linked_work_is_not_repeated_from_the_archive():

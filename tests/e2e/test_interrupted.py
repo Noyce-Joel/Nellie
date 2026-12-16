@@ -85,6 +85,26 @@ def test_a_replaced_or_unrelated_live_transcript_is_never_a_source():
         assert not ask()
 
 
+def test_active_codex_test_output_is_paired_and_scoped_to_its_request():
+    path, _, put, ask, _ = _source("active-tests", "codex")
+    put("user", "Verify the retry handler.")
+    script = 'text(await tools.exec_command({cmd:"pytest -q"}))'
+    result = json.dumps(dict(exit_code=1, output="PRIVATE OUTPUT\n=== 1 failed, 2 passed in 0.5s ==="))
+    with path.open("a") as f:
+        for item in (
+            dict(type="custom_tool_call", name="exec", input=script),
+            dict(type="custom_tool_call_output", output=result),
+        ):
+            now = dt.datetime.now(dt.timezone.utc).isoformat()
+            f.write(json.dumps(dict(timestamp=now, type="response_item", payload=dict(item, call_id="run"))) + "\n")
+    first = ask()
+    assert "retry handler" in first and "pytest -q → 1 failed, 2 passed, exit 1" in first, first
+    assert "PRIVATE OUTPUT" not in first and "tools.exec_command" not in first and len(first) <= 620
+    put("user", "Look at the queue now.")
+    second = ask()
+    assert "queue" in second and "pytest" not in second and "retry handler" not in second, second
+
+
 def test_idle_top_up_retains_the_same_task_after_destination_startup():
     path, head, put, ask, e = _source("top-up", "claude")
     put("user", "Investigate the last remaining timeout.")
