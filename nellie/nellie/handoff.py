@@ -81,6 +81,12 @@ def _current(pdir, checkout, state, event, now, *, source=None):
         and now - best < 600
     ):
         return None
+    if not source and not entry["ended"]:
+        # A new turn can already be underway before Stop registers it. Never read the transcript at startup.
+        with contextlib.suppress(OSError):
+            st = os.stat(path, follow_symlinks=False)
+            if st.st_size > entry["cap_offset"] and now - st.st_mtime < 600:
+                return None
     archive = entry["archive"]
     if (
         not archive

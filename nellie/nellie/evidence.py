@@ -85,15 +85,24 @@ def tool_keys(ids):
     return [fingerprint(i.encode()) if isinstance(i, str) and i else "" for i in ids[-24:]]
 
 
+def can_switch(registered, tree, branch, client):
+    """Only Claude records the branch per message. A worktree or detached HEAD change stays out of scope."""
+    return (
+        client == "claude"
+        and isinstance(registered, list)
+        and len(registered) == 2
+        and registered[0] == tree
+        and all(isinstance(b, str) and b and not b.startswith("detached@") for b in (registered[1], branch))
+    )
+
+
 def checkpoint(entry, text, meta, excludes):
     """Taken outside the state lock. A capture can span slices, or end with just a final assistant message."""
     cwd = entry.get("start")
     if not cwd or not transcripts.local(meta.get("ended")) or transcripts.under(cwd, excludes):
         return None
     tree, branch, head = checkout(cwd)
-    if branch is None or transcripts.under(tree, excludes):
-        return None
-    if entry.get("registered_checkout", [tree, branch]) != [tree, branch]:
+    if branch is None or meta.get("mixed_branches") or transcripts.under(tree, excludes):
         return None
     observed = meta.get("branch") or entry.get("branch")
     if observed and branch and not branch.startswith("detached@") and observed != branch:
@@ -103,6 +112,13 @@ def checkpoint(entry, text, meta, excludes):
         return None
     older = entry.get("handoff") or {}
     raw = (text + "\n").encode("utf-8", errors="replace")
+    registered = entry.get("registered_checkout")
+    if registered and registered != [tree, branch]:
+        client = meta.get("client") or entry.get("client") or "claude"
+        if not (can_switch(registered, tree, branch, client) and meta.get("uniform_scope")):
+            return None
+        if older.get("branch") != branch and not any(map(user_request, parse_rows(raw))):
+            return None
     pairs = []
     if len(raw) < TAIL and older.get("tree") == tree and older.get("branch") == branch:
         previous = _tail(entry)

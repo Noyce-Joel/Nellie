@@ -6,7 +6,7 @@ import os
 import time
 from pathlib import Path
 
-from harness import env, fresh_home, run_hook, sessions, wait_for
+from harness import env, fresh_home, nellie, run_hook, sessions, wait_for
 
 
 def _source(name, client, *, initial_meta=False, first_request=None):
@@ -32,7 +32,7 @@ def _source(name, client, *, initial_meta=False, first_request=None):
     run_hook("start", launch, settings, cwd=repo, wait=False)
     assert wait_for(lambda: str(path) in sessions(home) and Path(home, ".nellie/status.json").exists())
 
-    def put(role, body, *, sid="source", cwd=repo):
+    def put(role, body, *, sid="source", cwd=repo, branch="joel/retry"):
         when = dt.datetime.now(dt.timezone.utc).isoformat()
         if client == "codex":
             if not path.stat().st_size:
@@ -41,7 +41,7 @@ def _source(name, client, *, initial_meta=False, first_request=None):
             payload = dict(type="message", role=role, content=[dict(type="input_text", text=body)])
             row = dict(type="response_item", payload=payload)
         else:
-            row = dict(sessionId=sid, gitBranch="joel/retry", cwd=cwd, type=role, message=dict(content=body))
+            row = dict(sessionId=sid, gitBranch=branch, cwd=cwd, type=role, message=dict(content=body))
         with path.open("a") as f:
             f.write(json.dumps(dict(row, timestamp=when)) + "\n")
 
@@ -162,3 +162,57 @@ def test_a_reference_to_an_excluded_file_is_suppressed_before_and_after_capture(
     run_hook("stop", ev, dict(e, **excluded), cwd=ev["cwd"], wait=False)
     assert wait_for(lambda: sessions(e["HOME"])[str(path)]["cap_offset"] == path.stat().st_size)
     assert not ask(**excluded)
+
+
+def test_fresh_branch_stamped_claude_work_survives_an_in_session_branch_switch():
+    path, head, put, ask, e = _source("branch-transition", "claude")
+    repo = str(head.parent.parent)
+    ev = dict(session_id="source", transcript_path=str(path), cwd=repo)
+    put("user", "Create a branch to fix the invoice handler.")
+    new = "joel/invoices"
+    head.write_text("ref: refs/heads/" + new + "\n")
+    put("assistant", "Created the new branch.", branch=new)
+    assert not ask(), "a mixed turn belongs to neither branch"
+    run_hook("stop", dict(ev, hook_event_name="Stop"), e, cwd=repo, wait=False)
+    assert wait_for(lambda: sessions(e["HOME"])[str(path)]["cap_offset"] == path.stat().st_size)
+    assert not ask(), "capturing a mixed turn must not reassign it"
+    put("user", "Fix duplicate invoices.", branch=new)
+    put("assistant", "I still need to fix the retry queue.", branch=new)
+    live = ask()
+    assert "duplicate invoices" in live and "Created the new branch" not in live, live
+    run_hook("end", dict(ev, hook_event_name="SessionEnd"), e, cwd=repo, wait=False)
+    assert wait_for(lambda: sessions(e["HOME"])[str(path)]["cap_offset"] == path.stat().st_size)
+    assert "duplicate invoices" in ask()
+    assert "Resume · joel/invoices" in nellie("show", e=e, cwd=repo)
+    head.write_text("ref: refs/heads/joel/retry\n")
+    assert not ask()
+
+
+def test_a_branch_switch_needs_a_branch_on_every_contributing_record():
+    path, head, put, ask, e = _source("ambiguous-branch", "claude")
+    head.write_text("ref: refs/heads/joel/invoices\n")
+    put("user", "Investigate invoice retries.", branch=None)
+    put("assistant", "I still need to verify the invoice handler.", branch="joel/invoices")
+    assert not ask()
+    ev = dict(hook_event_name="SessionEnd", session_id="source", transcript_path=str(path), cwd=str(head.parent.parent))
+    run_hook("end", ev, e, cwd=ev["cwd"], wait=False)
+    assert not ask()
+
+
+def test_a_mixed_turn_is_not_assigned_to_the_original_branch_on_return():
+    path, head, put, ask, e = _source("return-to-branch", "claude")
+    put("user", "Work from a different branch.", branch="joel/invoices")
+    put("assistant", "Switched back to the first branch.")
+    assert not ask()
+    ev = dict(hook_event_name="SessionEnd", session_id="source", transcript_path=str(path), cwd=str(head.parent.parent))
+    run_hook("end", ev, e, cwd=ev["cwd"], wait=False)
+    assert not ask(), "the last branch label must not outweigh a conflicting earlier one"
+
+
+def test_empty_registered_codex_session_is_identified_before_its_first_stop():
+    path, head, put, ask, e = _source("client-at-registration", "codex")
+    put("user", "Check the retry job.")
+    assert "retry job" in ask()
+    health = json.loads(nellie("doctor --json", e=e, cwd=str(head.parent.parent)))
+    assert health["hooks"] == {"codex": "observed", "claude": "unknown"}, health["hooks"]
+    assert sessions(e["HOME"])[str(path)]["cap_offset"] == 0

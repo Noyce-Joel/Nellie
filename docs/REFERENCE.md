@@ -84,6 +84,8 @@ On the author's own store, this order took the user's to-dos from 39-55% of a bu
 
 Install Nellie in both clients on the same machine. Use the same working tree and branch, even from another subdirectory. A detached HEAD must match exactly. Outside Git, use the same folder. Both forms of handoff look back seven days and make no extra model call.
 
+After a branch switch within a session, Nellie skips a turn with conflicting branch labels. A fresh Claude Code turn can establish the new branch when all its messages identify the same checkout. Codex may only record the initial branch. Start a new Codex session on the new branch to establish it unambiguously.
+
 **Ask to pick up a task immediately.** Try one of these as a complete prompt.
 
 - “Pick up where Claude Code left off.”

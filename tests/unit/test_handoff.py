@@ -90,6 +90,24 @@ def test_checkpoint_follows_only_named_safe_files_and_uncommitted_changes():
     assert not evidence.stamp(tree, "/etc/example.conf", [])
 
 
+def test_an_old_checkpoint_with_fresh_unread_activity_is_not_quiet_at_startup():
+    tree, pdir = _fixture()
+    path = Path(tree, "open.jsonl")
+    entry = _entry(tree, pdir, age=1200)
+    entry["ended"] = False
+    _append(entry, "U: Investigate invoices.\nA: Next: verify the old queue.")
+    state = {"sessions": {str(path): entry}}
+
+    def select():
+        return handoff._current(pdir, evidence.checkout(tree), state, {}, time.time())
+
+    assert select(), "a missing host transcript should not suppress the archived source"
+    path.write_text("New request still being written")
+    assert not select(), "a newly active thread could have superseded the archived request"
+    entry["cap_offset"] = path.stat().st_size
+    assert select(), "the file timestamp alone is insufficient"
+
+
 def test_hand_edited_or_clipped_lines_cannot_forge_new_evidence():
     tree, pdir = _fixture()
     entry = _entry(tree, pdir)

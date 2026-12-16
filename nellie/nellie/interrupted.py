@@ -10,20 +10,6 @@ MAX_BYTES = 4 << 20  # combined budget for this prompt, independent of the numbe
 Turn = namedtuple("Turn", "at client rows tools path")
 
 
-def _client(path):
-    """Only regular files in the host's own session folders, never a path supplied in a prompt."""
-    if not path.endswith(".jsonl") or os.path.islink(path):
-        return None
-    for client, var, default, folder in (
-        ("codex", "CODEX_HOME", "~/.codex", "sessions"),
-        ("claude", "CLAUDE_CONFIG_DIR", "~/.claude", "projects"),
-    ):
-        root = os.path.realpath(os.path.join(os.path.expanduser(os.environ.get(var) or default), folder))
-        if transcripts.under(os.path.realpath(path), [root]):
-            return client
-    return None
-
-
 def _read(path, offset, size):
     with open(path, "rb", opener=lambda p, flags: os.open(p, flags | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
         before = os.fstat(f.fileno())
@@ -40,6 +26,7 @@ def _read(path, offset, size):
 def _turn(lines, entry, checkout, excludes):
     """Require the right sender, checkout and a fresh request. Never re-read earlier, possibly deleted text."""
     _, branch, _ = checkout
+    switched = entry["registered_checkout"] != list(checkout[:2])
     checked = set()
     context = entry.get("codex_context", {})
     stamp = None
@@ -53,6 +40,8 @@ def _turn(lines, entry, checkout, excludes):
             if len(checked) >= 16 or evidence.checkout(cwd)[:2] != checkout[:2]:
                 return None
             checked.add(cwd)
+        if switched and r.get("gitBranch") != branch:
+            return None
         if branch and not branch.startswith("detached@") and r.get("gitBranch") not in (None, "", branch):
             return None
         stamp = transcripts.local(r.get("timestamp")) or stamp
@@ -75,10 +64,12 @@ def latest(state, key, checkout, event, source, excludes, now):
     remaining = MAX_BYTES
     last = None
     for path, entry in state.get("sessions", {}).items():
+        registered = entry.get("registered_checkout")
         if (
             entry.get("key") != key
             or entry.get("ended")
-            or entry.get("registered_checkout") != list(checkout[:2])
+            or not registered
+            or registered[0] != checkout[0]
             or path == event.get("transcript_path")
             or entry.get("sid") == event["session_id"]
             or entry.get("handoff", {}).get("dismissed")
@@ -87,8 +78,10 @@ def latest(state, key, checkout, event, source, excludes, now):
         paths = path, entry["start"], entry.get("last_cwd")
         if any(transcripts.under(os.path.realpath(p), excludes) for p in paths if p and excludes):
             continue
-        client = _client(path)
+        client = transcripts.host_client(path)
         if not client or source not in ("any", client):
+            continue
+        if registered[1] != checkout[1] and not evidence.can_switch(registered, *checkout[:2], client):
             continue
         try:
             st = os.stat(path, follow_symlinks=False)
