@@ -45,25 +45,45 @@ def _entry(prefix, text, n):
     return f"{prefix}: " + cut(text.replace("\r\n", "\n").replace("\r", "\n"), n).replace("\n", "\n  ")
 
 
+TOOL_INPUT_CHARS = 200
+
+
 def _tool_summary(name, inp):
     if not isinstance(inp, dict):
         return name
     for k in ("command", "file_path", "pattern", "url", "query", "description", "prompt"):
         if k in inp:
-            return f"{name} {cut(str(inp[k]), 200)}"
+            return f"{name} {cut(str(inp[k]), TOOL_INPUT_CHARS)}"
     return f"{name} {cut(json.dumps(inp), 150)}"
 
 
 CODEX_SETUP = re.compile(r"(?s)\s*(?:# AGENTS\.md instructions\b.*|<([a-z_]+)>.*</\1>)\s*")  # not typed by you
 
 
+def host_client(path):
+    """Recognize the client's own session folder, even before it writes its first record."""
+    if not path.endswith(".jsonl") or os.path.islink(path):
+        return None
+    for client, var, default, folder in (
+        ("codex", "CODEX_HOME", "~/.codex", "sessions"),
+        ("claude", "CLAUDE_CONFIG_DIR", "~/.claude", "projects"),
+    ):
+        root = os.path.realpath(os.path.join(os.path.expanduser(os.environ.get(var) or default), folder))
+        if under(os.path.realpath(path), [root]):
+            return client
+    return None
+
+
 def client_of(transcript):
-    """ "codex" for a Codex session log (its first record is session_meta), else "claude"."""
+    """Use the log header when available, or its host folder for an empty SessionStart."""
     try:
         with open(transcript, "rb") as f:
-            return "codex" if b'"session_meta"' in f.read(512) else "claude"
+            first = f.read(512)
+        if first:
+            return "codex" if b'"session_meta"' in first else "claude"
     except (OSError, TypeError):
-        return "claude"
+        pass
+    return host_client(str(transcript)) or "claude"
 
 
 def _codex(r):
@@ -238,8 +258,13 @@ def shrink(lines, results=0, sid=None, excludes=(), context=None, days=None, *, 
     records that aren't this session's own (_own). results > 0 also keeps
     each successful tool result as 'R:', cut to that many chars (the archive's copy). A record that can't be read is
     skipped, so one bad line never stalls a session. Optionally record each change of day at its output offset."""
+    return shrink_records(records(lines, context), results, sid, excludes, days, tool_ids=tool_ids)
+
+
+def shrink_records(source, results, sid=None, excludes=(), days=None, *, tool_ids=None):
+    """Use the same redaction and entry boundaries for capture and already decoded live records."""
     out, offset = [], 0
-    for r in records(lines, context):
+    for r in source:
         if r.get("type") not in ("user", "assistant") or r.get("isSidechain") or r.get("isCompactSummary"):
             continue
         if not _own(r, sid, excludes):
@@ -266,17 +291,30 @@ def shrink(lines, results=0, sid=None, excludes=(), context=None, days=None, *, 
 
 def session_meta(lines, sid=None, excludes=(), context=None):
     """cwd, branch, session id, first/last timestamp of the session's own main thread, outside excluded folders."""
-    meta = {}
+    meta, scope, observed = {}, None, None
     for r in records(
         lines, context
     ):  # ISO timestamps only: another value would date facts and name files (and raise there)
-        if r.get("isSidechain") or not local(r.get("timestamp")) or not _own(r, sid, excludes):
+        if r.get("isSidechain") or not _own(r, sid, excludes):
+            continue
+        if r.get("type") in ("user", "assistant"):
+            here = (r.get("cwd"), r.get("gitBranch"), r.get("sessionId"))
+            scope = here if scope is None or scope == here else False
+            if r.get("gitBranch"):
+                if observed and observed != r["gitBranch"]:
+                    meta["mixed_branches"] = True
+                observed = r["gitBranch"]
+        if not local(r.get("timestamp")):
             continue
         meta.setdefault("started", r["timestamp"])
         meta["ended"] = r["timestamp"]
         for k, src in (("cwd", "cwd"), ("branch", "gitBranch"), ("session_id", "sessionId")):
             if r.get(src) and isinstance(r[src], str):
                 meta[k] = branch(r[src]) if k == "branch" else r[src]  # it reaches headers and lines
+    # A branch move requires all messages to name the same checkout and session. A last
+    # gitBranch alone could describe the result of a branch switch part way through a turn.
+    if scope and all(scope) and scope == (meta.get("cwd"), meta.get("branch"), meta.get("session_id")):
+        meta["uniform_scope"] = True
     return meta
 
 

@@ -138,6 +138,15 @@ class View:
             print()
         self.line("nellie projects --plain  ·  All memory keys and full paths", DIM)
 
+    def doctor(self, verdict, fields, issues):
+        self.heading("Doctor", verdict)
+        for label, value in fields:
+            self.field(label, value, size=18)
+        if issues:
+            self.section("Next steps")
+            for issue in issues:
+                self.field("•", issue, WARN, size=2)
+
     def status(self, data):
         calls, cap = data["calls_today"], data["daily_call_cap"]
         until = data["paused_until"]
@@ -262,4 +271,4 @@ class View:
             self.field(cmd, description, size=12)
         self.section("Output")
         self.field("--plain", "Original output, also used for pipes and files", size=12)
-        self.field("--json", "JSON for nellie status", size=12)
+        self.field("--json", "JSON for nellie status and doctor", size=12)

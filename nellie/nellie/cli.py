@@ -183,6 +183,7 @@ def show(view=None):
 
 
 USAGE = """usage: nellie <command>
+  doctor     check local memory without making changes [--json]
   status     last success and error, pause, pending text, calls today
   show       the digest a new session in this folder would get
   why        inspect this checkout’s handoff and sources [id] [--dismiss]
@@ -203,10 +204,14 @@ def main():
         return render()
 
     view = None
-    if sys.stdout.isatty() and "--plain" not in args and not (name == "status" and "--json" in args):
+    if sys.stdout.isatty() and "--plain" not in args and not (name in ("status", "doctor") and "--json" in args):
         from nellie import terminal
 
         view = terminal.View()
+    if name == "doctor":
+        from nellie import doctor
+
+        sys.exit(doctor.run(args, view))
     if name == "why":
         return handoff.why([a for a in args if a != "--plain"], view)
     if name == "adopt":

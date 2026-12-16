@@ -90,6 +90,24 @@ def test_checkpoint_follows_only_named_safe_files_and_uncommitted_changes():
     assert not evidence.stamp(tree, "/etc/example.conf", [])
 
 
+def test_an_old_checkpoint_with_fresh_unread_activity_is_not_quiet_at_startup():
+    tree, pdir = _fixture()
+    path = Path(tree, "open.jsonl")
+    entry = _entry(tree, pdir, age=1200)
+    entry["ended"] = False
+    _append(entry, "U: Investigate invoices.\nA: Next: verify the old queue.")
+    state = {"sessions": {str(path): entry}}
+
+    def select():
+        return handoff._current(pdir, evidence.checkout(tree), state, {}, time.time())
+
+    assert select(), "a missing host transcript should not suppress the archived source"
+    path.write_text("New request still being written")
+    assert not select(), "a newly active thread could have superseded the archived request"
+    entry["cap_offset"] = path.stat().st_size
+    assert select(), "the file timestamp alone is insufficient"
+
+
 def test_hand_edited_or_clipped_lines_cannot_forge_new_evidence():
     tree, pdir = _fixture()
     entry = _entry(tree, pdir)
@@ -104,6 +122,15 @@ def test_hand_edited_or_clipped_lines_cannot_forge_new_evidence():
     with patch.object(evidence, "TAIL", len(body) - body.index("T: Bash") + 1):
         _append(entry, body)
         assert not [row for row in evidence.rows(entry) if row[1] == "T"]
+
+
+def test_excluded_paths_are_checked_again_when_a_missing_file_was_never_stamped():
+    tree, pdir = _fixture()
+    entry = _entry(tree, pdir)
+    _append(entry, "U: Review private/.env.\nA: I still need to check the invoice path.")
+    assert evidence.rows(entry)
+    assert not evidence.rows(entry, [str(Path(tree, "private"))])
+    assert evidence.rows(entry, [str(Path(tree, "other"))])
 
 
 def test_a_successful_tool_call_is_not_a_passing_test_and_parallel_results_follow_their_ids():
@@ -238,3 +265,145 @@ def test_resolved_failure_is_quiet_and_different_directories_do_not_cancel_each_
         [40, "R", "3 passed"],
     ]
     assert [c[-1] for c in evidence.checks(records, ["a", "a", "b", "b"])] == ["1 failed", "3 passed"]
+
+
+def _captured(body, distilled=True, model="haiku"):
+    tree, pdir = _fixture()
+    entry = _entry(tree, pdir)
+    _append(entry, body)
+    if distilled:
+        entry["distilled"] = entry["conv_len"]
+    with patch.object(config, "opt", return_value=model):
+        return handoff._build(pdir, ("chat", entry, dt.datetime.now(), entry["handoff"]["head"]), [])
+
+
+def test_plain_agent_account_survives_a_summary_without_a_link():
+    for report in (
+        "I still need to update src/retry.py and rerun the tests.",
+        "I’m blocked on the missing billing fixture.",
+        "I was interrupted before fixing the timeout in src/retry.py.",
+        "I had to stop before running test_retry.",
+        "I stopped before I could patch the webhook.",
+    ):
+        body = "U: Fix the timeout.\nA: I reproduced it. " + report
+        item = _captured(body)
+        assert item and report in item["block"] and "Agent report [A]" in item["block"], report
+        assert item["proofs"][0][1] == "A" and report in item["proofs"][0][2]
+        assert "Archive only" in _captured(body, False, "none")["block"]
+        assert "Summary pending" in _captured(body, False)["block"]
+
+
+def test_an_unverified_codex_script_can_label_a_runner_but_never_trigger_startup():
+    for runner, script in (
+        ("npm test", """await eval(load('helper'))("npm test -- private-args | tee local.log")"""),
+        ("pytest", """text(await tools.exec_command({cmd:'pytest private-args',yield_time_ms:1}))"""),
+        ("yarn test", 'await eval(load("run"))("yarn test ' + "x" * 170),
+        ("tests/run.py", """await eval(load("run"))("/usr/bin/python3 -I -B tests/run.py private-args")"""),
+    ):
+        body = f"U: Verify billing.\nT: exec {script}\nR: Script running with session ID 342. 45 passed"
+        assert not _captured(body), runner
+        item = _captured(body + "\nA: I still need to fix the retry key.")
+        assert f"{runner} · result unverified" in item["block"], item["block"]
+        assert "private-args" not in item["block"] and "45 passed" not in item["block"]
+        assert any(p[1] == "T" for p in item["proofs"])
+    for script in ('text("npm test")', "const cmd = 'pytest';", "await eval(load('w'))('echo pytest')"):
+        item = _captured(f"U: Review.\nT: exec {script}\nA: I still need to fix billing.")
+        assert "result unverified" not in item["block"]
+
+
+def test_unverified_retry_supersedes_the_same_runner_but_not_a_separate_failure():
+    rows = [
+        [800, "T", 'exec_command {"cmd":"pytest"}'],
+        [600, "R", "2 failed"],
+        [500, "T", 'exec_command {"cmd":"npm test"}'],
+        [400, "R", "4 passed"],
+        [300, "T", """exec await eval(load('w'))('npm test -- package')"""],
+        [100, "R", "Script running"],
+    ]
+    lines = handoff._tests(rows, list("aabbcc"))
+    assert len(lines) == 2 and lines[0][2] and "2 failed" in lines[0][0], lines
+    assert "result unverified" in lines[1][0] and not lines[1][2], lines
+    lines = handoff._tests(rows[2:] + rows[:2], list("bbccaa"))
+    assert len(lines) == 2 and "result unverified" in lines[0][0] and lines[-1][2], lines
+
+
+def test_only_a_current_unconditional_agent_step_can_reopen_work():
+    for tail in (
+        "A: I reproduced it. Done.",
+        "A: I can update src/retry.py if you want.",
+        "A: I still need to update src/retry.py if we decide to support backoff.",
+        "A: I still need to update src/retry.py, but the request was cancelled.",
+        "A: I still need to think about this.",
+        "A: I still need to finish it.",
+        "A: I stopped before lunch.",
+        "A: I stopped here.",
+        "A: You still need to update src/retry.py.",
+        "A: I'll update src/retry.py and rerun the tests.",
+        "A: I still need to update src/retry.py. I’ve now done that.",
+        "A: Next: update src/retry.py.\n  Done.",
+        "A: Next: you need to update src/retry.py.",
+        "A: Next: I can update src/retry.py if you want.",
+        "A: Next: update src/retry.py. Done.",
+        "A: Example:\n  ```\n  I still need to update src/retry.py.\n  ```",
+        "A: I still need to update src/retry.py.\nT: Edit src/retry.py\nR: edited",
+        "A: I still need to update src/retry.py.\nA: Done.",
+        "A: I still need to update src/retry.py.\nU: Never mind.",
+        "S: I still need to update src/retry.py.",
+    ):
+        body = "U: Fix retries in src/retry.py.\n" + tail
+        assert not _captured(body) and not _captured(body, False), tail
+
+
+def test_investigation_without_a_reply_quotes_the_actual_request():
+    for call in (
+        "Read src/retry.py",
+        "Bash cat src/retry.py",
+        'exec_command {"cmd":"rg timeout src/retry.py"}',
+        'exec text(await tools.exec_command({cmd:"cat src/retry.py"}))',
+    ):
+        request = "Please fix the timeout in src/retry.py."
+        investigation = "\nT: " + call + "\nR: LOCAL_OUTPUT"
+        item = _captured("U: " + request + "\nA: I'll take a look." + investigation)
+        assert item and request in item["block"] and "No final reply" in item["block"], call
+        assert "LOCAL_OUTPUT" not in item["block"] and "I'll take" not in item["block"]
+        assert [p[1] for p in item["proofs"]] == ["U", "T"]
+        paused = _captured("U: " + request + investigation + "\nU: [Request interrupted by user]")
+        assert paused and request in paused["block"], call
+        for prompt in ("Thanks!", "What happened?", "I need to fix the timeout myself.", "Fix it."):
+            assert not _captured("U: " + prompt + investigation), prompt
+        assert not _captured("U: " + request + investigation + "\nA: Done.")
+        assert not _captured("U: " + request + investigation + "\nU: Stop.")
+        assert not _captured("U: " + request)
+        assert not _captured(investigation.lstrip())
+        assert not _captured("U: " + request + "\nA: Done." + investigation)
+        assert not _captured("U: " + request + "\nT: Bash cat src/retry.py && echo done > src/retry.py")
+        assert not _captured("U: " + request + '\nT: exec text(await tools.exec_command({cmd:"cat x; do_more"}))')
+        assert not _captured("U: " + request + """\nT: exec await eval(load('w'))('cat src/retry.py')""")
+
+
+def test_summary_must_not_promote_offers_old_plans_or_user_tasks_to_agent_work():
+    tree, pdir = _fixture()
+    mp = Path(pdir, "memory.md")
+    mp.write_text("# memory\n\n## Open work\n- [o2] 2026-12-01 · Agent: update src/retry.py.\n")
+    op = dict(op="add", type="open", owner="agent", text="update src/retry.py.", quote="update src/retry.py")
+    for body in (
+        "A: I can update src/retry.py if you want.",
+        "A: You still need to update src/retry.py.",
+        "A: I still need to update src/retry.py. Done.",
+        "U: I'll update src/retry.py myself.",
+    ):
+        entry = _entry(tree, pdir)
+        _append(entry, body)
+        evidence.link(entry, [op], str(mp), [], body)
+        assert "open" not in entry["handoff"], body
+
+    for body in ("A: I still need to update src/retry.py.", "U: Please update src/retry.py."):
+        entry = _entry(tree, pdir)
+        _append(entry, body)
+        evidence.link(entry, [op], str(mp), [], body)
+        assert entry["handoff"]["open"]["id"] == "o2"
+        entry["distilled"] = entry["conv_len"]
+        selected = ("chat", entry, dt.datetime.now(), entry["handoff"]["head"])
+        assert "Proposed next [o2]" in handoff._build(pdir, selected, [])["block"]
+    mp.unlink()
+    assert handoff._build(pdir, selected, []) is None

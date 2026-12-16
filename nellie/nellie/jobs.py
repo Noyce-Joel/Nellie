@@ -54,7 +54,12 @@ def run_distills(own=None, made=0):
             if os.path.getsize(path) > e["cap_offset"] and time.time() - os.path.getmtime(path) >= idle_s:
                 if not projects.blocked(e["key"], projects.root_of(e), e.get("start"), state):
                     capture.capture_session(
-                        path, None, e["key"], os.path.join(config.M, "projects", e["key"]), excludes
+                        path,
+                        None,
+                        e["key"],
+                        os.path.join(config.M, "projects", e["key"]),
+                        excludes,
+                        observe=bool(e.get("registered_checkout")),
                     )
         except OSError:
             pass

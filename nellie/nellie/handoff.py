@@ -37,7 +37,7 @@ def _fact(pdir, ref, source):
     return None
 
 
-def _current(pdir, checkout, state, event, now):
+def _latest(pdir, checkout, state, event, now, *, source=None):
     """Latest by actual recorded activity, including a resumed old file. Don't fall back past a dismissal,
     a removed archive, a tie, or an unrelated newer task on this checkout."""
     tree, branch, head = checkout
@@ -48,6 +48,14 @@ def _current(pdir, checkout, state, event, now):
             continue
         if mark["tree"] != tree or mark["branch"] != branch:
             continue
+        # A direct pickup request asks for a *previous* session, possibly from a particular client.
+        # At startup the current thread still wins the ranking and suppresses any older handoff.
+        if source and (
+            path == event.get("transcript_path")
+            or entry["sid"] == event.get("session_id")
+            or source not in ("any", entry.get("client", "claude"))
+        ):
+            continue
         t = transcripts.local(mark["time"])
         if not t or not 0 <= now - t.timestamp() < evidence.WINDOW:
             continue
@@ -55,18 +63,30 @@ def _current(pdir, checkout, state, event, now):
             selected = None
         elif t.timestamp() > best:
             best, selected = t.timestamp(), (path, entry, t, head)
+    return best, selected
+
+
+def _current(pdir, checkout, state, event, now, *, source=None):
+    best, selected = _latest(pdir, checkout, state, event, now, source=source)
     if not selected:
         return None
     path, entry, _, _ = selected
-    if (
-        entry["handoff"].get("dismissed")
-        or path == event.get("transcript_path")
+    if entry["handoff"].get("dismissed"):
+        return None
+    if not source and (
+        path == event.get("transcript_path")
         or entry["sid"] == event.get("session_id")
         or event.get("source") in ("compact", "resume")
         or not entry["ended"]
         and now - best < 600
     ):
         return None
+    if not source and not entry["ended"]:
+        # A new turn can already be underway before Stop registers it. Never read the transcript at startup.
+        with contextlib.suppress(OSError):
+            st = os.stat(path, follow_symlinks=False)
+            if st.st_size > entry["cap_offset"] and now - st.st_mtime < 600:
+                return None
     archive = entry["archive"]
     if (
         not archive
@@ -92,10 +112,84 @@ def _change(mark, head, excludes):
     return "Check git status for uncommitted changes before resuming." if mark["branch"] else ""
 
 
+def _report(text, allow_single_label):
+    """Quote a concrete unfinished action or explicit blocker from the end of the final reply."""
+    if len(text) >= 8000:  # the archived reply may have been cut short
+        return None
+    last = evidence.step_sentence("A", text)
+    if not last:
+        return None
+    m = re.fullmatch(
+        r"(?i)^I(?: still (?:need|have) to (?:add|change|check|finish|fix|implement|patch|remove|run|rerun|"
+        r"test|update|verify|write)|(?:['’]m| am)(?: still)? blocked (?:by|on|because)|"
+        r" (?:was interrupted|had to stop|stopped) (?:before|while) (?:\w+ing|I could \w+)) +(.+)",
+        last,
+    )
+    if m and memory.terms(m[1]):
+        return _clean(last, 170), text.rindex(last)
+    hints = {}
+    for line in text.strip().split("\n")[-2:]:
+        m = re.fullmatch(
+            r"(?i)(?:[-*] )?(?:\*\*)?(next(?: step)?|stopped|blocked|remaining|todo)(?:\*\*)?:(?:\*\*)? +(.+)", line
+        )
+        if not m or evidence.step_sentence("A", line) != line:
+            hints.clear()
+            continue
+        key = "stop" if m[1].lower() in ("blocked", "stopped") else "next"
+        hints[key] = _clean(line, 85)
+    if hints and (allow_single_label or len(hints) == 2):
+        return " ".join(hints.values()), text.rindex(last)
+    return None
+
+
+def _investigation(source):
+    """A concrete change request followed only by inspection. Don't infer that edits remain to be made."""
+    user = source[0]
+    if user[1] != "U" or source[-1][1] not in "TRE":
+        return None
+    request = re.fullmatch(
+        r"(?i)(?:(?:can|could|would) you )?(?:please )?(?:add|change|fix|implement|refactor|remove|update|write) (.{1,160})",
+        user[2],
+    )
+    if not request or not memory.terms(request[1]) or re.search(r"(?i)\b(?:if|unless|optional)\b", request[1]):
+        return None
+    if any(r[1] == "S" or r[1] == "A" and re.search(r"(?i)\b(?:done|finished|completed)\b", r[2]) for r in source):
+        return None
+    calls = [r for r in source if r[1] == "T"]
+    if calls and all(evidence.inspection(r[2]) for r in calls):
+        return user, calls[-1]
+    return None
+
+
+def _tests(source, tools):
+    """Return display text, supporting rows and a failure flag. Never present a stale pass after an opaque retry."""
+    # A turn may span the archive and a live suffix, whose byte offsets are relative to separate buffers.
+    verified = {id(call): (result, cmd, outcome) for call, result, cmd, outcome in evidence.checks(source, tools)}
+    seen, unknown, lines = set(), set(), []
+    for row in reversed(source):
+        if row[1] != "T":
+            continue
+        if id(row) in verified:
+            result, cmd, outcome = verified[id(row)]
+            runner = evidence.TEST.match(cmd)[0]
+            if runner in unknown:
+                continue
+            failed = result[1] == "E" or bool(re.search(r"\b(?:[1-9]\d* (?:failed|error)|exit [1-9])", outcome))
+            lines.append((f"Test output [T/{result[1]}] · {_clean(cmd, 64)} → {outcome}", (row, result), failed))
+            seen.add(runner)
+        elif (m := evidence.TEST_REFERENCE.match(row[2])) and m[1] not in seen:
+            lines.append((f"Test reference [T] · {m[1]} · result unverified", (row,), False))
+            unknown.add(m[1])
+            seen.add(m[1])
+        if len(lines) == 2:
+            break
+    return lines[::-1]
+
+
 def _build(pdir, selected, excludes):
     path, entry, t, head = selected
     mark = entry["handoff"]
-    source = evidence.rows(entry)
+    source = evidence.rows(entry, excludes)
     if not source:
         return None
     client = "Codex" if entry.get("client") == "codex" else "Claude Code"
@@ -117,29 +211,28 @@ def _build(pdir, selected, excludes):
             proofs.append([*row, link.get("at", 0)])
         proofs.append(link)
         lines.append(f"{title} [{link['id']}] · {value.removeprefix('Agent: ')}")
+    source = [r for r in source if r[1] != "U" or evidence.user_request(r)]
+    if not source:
+        return None
     latest = max((i for i, row in enumerate(source) if row[1] == "U"), default=0)
     source = source[latest:]
     agent = source[-1] if source[-1][1] == "A" else None
-    tests = evidence.checks(source, mark.get("tools", []))
+    tests = _tests(source, mark.get("tools", []))
     unfinished = "open" in mark and not pending
-    for call, result, cmd, outcome in tests:
-        if result[1] == "E" or re.search(r"\b(?:[1-9]\d* (?:failed|error)|exit [1-9])", outcome):
+    for line, rows, failed in tests:
+        unfinished |= failed
+        proofs.extend(rows)
+        lines.append(line)
+    if "open" not in mark:
+        if agent and (report := _report(agent[2], pending or archive_only)):
+            quote, at = report
+            lines.insert(0, f"Agent report [A] · “{quote}”")
+            proofs.append([*agent, at])
             unfinished = True
-        proofs.extend((call, result))
-        lines.append(f"Test output [T/{result[1]}] · {_clean(cmd, 64)} → {outcome}")
-    if agent and "open" not in mark:
-        # Only final, labelled reports. A plan before a later tool call may already have been carried out.
-        hints = {}
-        for m in re.finditer(
-            r"(?im)^(?:[-*] )?(?:\*\*)?(next(?: step)?|stopped|blocked|remaining|todo)(?:\*\*)?:(?:\*\*)? +(.+)$",
-            agent[2],
-        ):
-            key = "stop" if m[1].lower() in ("blocked", "stopped") else "next"
-            hints[key] = _clean(m[0], 85)
-        if hints and (pending or archive_only or len(hints) == 2):
-            report = " ".join(hints[k] for k in ("stop", "next") if k in hints)
-            lines.append(f"Agent report [A] · “{report}”")
-            proofs.append(agent)
+        elif entry["ended"] and (investigation := _investigation(source)):
+            user, call = investigation
+            lines.insert(0, f"Earlier request [U] · “{_clean(user[2], 180)}” · No final reply captured.")
+            proofs.extend((user, call))
             unfinished = True
     if not unfinished:
         return None
@@ -162,20 +255,20 @@ def _build(pdir, selected, excludes):
     return dict(ref=ref, block="\n".join(kept), proofs=proofs, entry=entry, path=path)
 
 
-def _resolve(pdir, cwd, state, checkout, event):
+def _resolve(pdir, cwd, state, checkout, event, *, source=None, build=_build):
     """Read at most one archive tail and the linked fact files. Fail closed on damaged input."""
     excludes = projects.excluded()
     root = projects.repo_root(cwd)
     if projects.ignored(root, cwd) or projects.blocked(os.path.basename(pdir), root, cwd, state):
         return None
-    selected = _current(pdir, checkout, state, event, time.time())
+    selected = _current(pdir, checkout, state, event, time.time(), source=source)
     if selected:
         entry = selected[1]
         tree = entry["handoff"]["tree"]
         paths = [root, entry["start"], tree, entry.get("last_cwd"), event.get("cwd")]
         paths.extend(os.path.join(tree, name) for name in entry["handoff"]["files"])
         if not any(transcripts.under(os.path.realpath(p), excludes) for p in paths if p and excludes):
-            return _build(pdir, selected, excludes)
+            return build(pdir, selected, excludes)
     return None
 
 

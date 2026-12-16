@@ -10,7 +10,9 @@ Archives are deleted oldest first once they pass 200 MB (`archive_mb`), or after
 (`archive_days`). Lines you delete from memory are kept in `forgotten.md`, and lines Nellie drops in `trash.md`,
 until you delete them or set `archive_days`. Uninstalling leaves `~/.nellie`; delete it to remove everything.
 
-For handoffs, session state includes checkout and branch, HEAD when available, paths and file timestamps and sizes, hashes and references to the supporting notes and archive. A session entry can stay for seven days after its host transcript disappears. Set `"handoff": "off"` in `~/.nellie/options.json` to disable this feature.
+For handoffs, session state includes the working tree and branch observed at registration, HEAD when available, paths, file timestamps and sizes, hashes, and references to the supporting notes and archive. A session entry can stay for seven days after its host transcript disappears. Set `"handoff": "off"` in `~/.nellie/options.json` to disable automatic handoffs and explicit pickup.
+
+When adding a task, Nellie checks up to 256 KiB of recent project trash locally to avoid reopening work from an older summary or reusing a recently retired ID. It never includes the trash file in model input. `nellie doctor` checks local files and reports counts and guidance without printing your conversations or changing the store.
 
 ## What leaves your machine
 
@@ -18,6 +20,7 @@ For handoffs, session state includes checkout and branch, HEAD when available, p
   (or `codex` for Codex sessions) on the login or provider it already uses. That provider's own terms and privacy
   policy apply. Set `model` to `none` to stop background model calls. GitHub checks still run.
 - **Startup context.** The client you open receives the digest, which may include a handoff from either client, relevant paths, test commands and recognized test counts or exit codes. Its provider can see that context even with background model calls disabled.
+- **Explicit pickup.** Asking “Pick up where Codex left off” or a similar direct question can send up to 620 characters of redacted context to the receiving client and its provider, even in archive-only mode. This can include your last request, an agent reply, file names and test information from the other client. Only on a pickup request, Nellie may also read complete, as-yet-unarchived records from registered open sessions in the client's own session folders, up to 4 MiB in total. It checks the session and checkout, applies the usual redaction, and leaves the transcript and capture position unchanged.
 - **GitHub.** If the `gh` CLI is installed, Nellie asks it about the pull requests your open-work notes name. That
   sends the repository name and pull request number to GitHub under your gh login.
 
