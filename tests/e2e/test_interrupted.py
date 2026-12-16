@@ -3,12 +3,13 @@
 import datetime as dt
 import json
 import os
+import time
 from pathlib import Path
 
 from harness import env, fresh_home, run_hook, sessions, wait_for
 
 
-def _source(name, client):
+def _source(name, client, *, initial_meta=False):
     home, repo = fresh_home("unfinished-" + name)
     repo = os.path.realpath(repo)
     head = Path(repo, ".git", "HEAD")
@@ -16,6 +17,10 @@ def _source(name, client):
     path = Path(home, ".codex/sessions" if client == "codex" else ".claude/projects/retry", "source.jsonl")
     path.parent.mkdir(parents=True)
     path.touch()
+    if initial_meta:
+        meta = dict(id="source", cwd=repo, git={"branch": "joel/retry"})
+        row = dict(timestamp=dt.datetime.now(dt.timezone.utc).isoformat(), type="session_meta", payload=meta)
+        path.write_text(json.dumps(row) + "\n")
     settings = env(home=home, model="none")
     launch = dict(
         session_id="source", cwd=repo, hook_event_name="SessionStart", source="startup", transcript_path=str(path)
@@ -42,12 +47,12 @@ def _source(name, client):
         out = run_hook("prompt", ev, dict(settings, **opts), cwd=repo, wait=False)
         return json.loads(out)["hookSpecificOutput"]["additionalContext"] if out else ""
 
-    return path, head, put, ask
+    return path, head, put, ask, settings
 
 
 def test_no_end_of_turn_event_in_either_client():
     for client in ("codex", "claude"):
-        path, head, put, ask = _source(client, client)
+        path, head, put, ask, _ = _source(client, client)
         put("user", "Investigate the double charge in bill.py. <private>do not export</private>")
         put("assistant", "The retry key is being regenerated.")
         with path.open("a") as f:
@@ -67,7 +72,7 @@ def test_no_end_of_turn_event_in_either_client():
 
 def test_a_replaced_or_unrelated_live_transcript_is_never_a_source():
     for client in ("codex", "claude"):
-        path, _, put, ask = _source("wrong-" + client, client)
+        path, _, put, ask, _ = _source("wrong-" + client, client)
         put("user", "Wrong session.", sid="foreign")
         assert not ask()
         path.write_text("")
@@ -78,3 +83,44 @@ def test_a_replaced_or_unrelated_live_transcript_is_never_a_source():
         other = path.rename(path.with_suffix(".other"))
         path.symlink_to(other)
         assert not ask()
+
+
+def test_idle_top_up_retains_the_same_task_after_destination_startup():
+    path, head, put, ask, e = _source("top-up", "claude")
+    put("user", "Investigate the last remaining timeout.")
+    os.utime(path, (time.time() - 640,) * 2)
+    assert "remaining timeout" in ask()
+    dest = dict(hook_event_name="SessionStart", source="startup", session_id="dest", cwd=str(head.parent.parent))
+    run_hook("start", dest, e, cwd=dest["cwd"], wait=False)
+    assert wait_for(lambda: sessions(e["HOME"])[str(path)]["cap_offset"] == path.stat().st_size)
+    assert "remaining timeout" in ask(), "capturing idle work should not make it undiscoverable"
+
+
+def test_codex_context_only_in_the_first_slice_cannot_relabel_a_turn_on_branch_switch():
+    for mode, event in (("stop", "Stop"), ("end", "SessionEnd")):
+        path, head, put, ask, e = _source("switch-" + mode, "codex", initial_meta=True)
+        assert sessions(e["HOME"])[str(path)]["cap_offset"] == path.stat().st_size
+        put("user", "Check a private branch change.")
+        assert "private branch" in ask()
+        head.write_text("ref: refs/heads/joel/other\n")
+        assert not ask()
+        ev = dict(hook_event_name=event, session_id="source", transcript_path=str(path), cwd=str(head.parent.parent))
+        run_hook(mode, ev, e, cwd=ev["cwd"], wait=False)
+        assert wait_for(lambda: sessions(e["HOME"])[str(path)]["cap_offset"] == path.stat().st_size)
+        assert not ask(), "the git branch at capture time cannot override the session's checkout"
+
+
+def test_a_reference_to_an_excluded_file_is_suppressed_before_and_after_capture():
+    path, head, put, ask, e = _source("excluded", "claude")
+    folder = head.parent.parent / "restricted"
+    folder.mkdir()
+    (folder / "invoice.py").write_text("pass")
+    put("user", "Check restricted/invoice.py.")
+    put("assistant", "Restricted implementation detail.")
+    excluded = dict(CLAUDE_PLUGIN_OPTION_EXCLUDE_PATHS=str(folder))
+    assert "implementation detail" in ask()
+    assert not ask(**excluded)
+    ev = dict(hook_event_name="Stop", session_id="source", transcript_path=str(path), cwd=str(head.parent.parent))
+    run_hook("stop", ev, dict(e, **excluded), cwd=ev["cwd"], wait=False)
+    assert wait_for(lambda: sessions(e["HOME"])[str(path)]["cap_offset"] == path.stat().st_size)
+    assert not ask(**excluded)

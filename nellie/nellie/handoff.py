@@ -166,7 +166,7 @@ def _investigation(source):
 def _build(pdir, selected, excludes):
     path, entry, t, head = selected
     mark = entry["handoff"]
-    source = evidence.rows(entry)
+    source = evidence.rows(entry, excludes)
     if not source:
         return None
     client = "Codex" if entry.get("client") == "codex" else "Claude Code"
@@ -188,6 +188,9 @@ def _build(pdir, selected, excludes):
             proofs.append([*row, link.get("at", 0)])
         proofs.append(link)
         lines.append(f"{title} [{link['id']}] · {value.removeprefix('Agent: ')}")
+    source = [r for r in source if r[1] != "U" or evidence.user_request(r)]
+    if not source:
+        return None
     latest = max((i for i, row in enumerate(source) if row[1] == "U"), default=0)
     source = source[latest:]
     agent = source[-1] if source[-1][1] == "A" else None

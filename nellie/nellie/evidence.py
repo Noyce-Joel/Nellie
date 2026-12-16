@@ -86,7 +86,9 @@ def checkpoint(entry, text, meta, excludes):
     tree, branch, head = checkout(cwd)
     if branch is None or transcripts.under(tree, excludes):
         return None
-    observed = meta.get("branch")
+    if entry.get("registered_checkout", [tree, branch]) != [tree, branch]:
+        return None
+    observed = meta.get("branch") or entry.get("branch")
     if observed and branch and not branch.startswith("detached@") and observed != branch:
         return None  # a delayed capture after a branch switch cannot safely assign the work
     last = meta.get("cwd") or entry.get("last_cwd") or cwd
@@ -142,9 +144,31 @@ def _tail(entry):
     return tail if fingerprint(tail) == mark["hash"] else b""
 
 
-def rows(entry):
+def references_excluded(source, entry, tree, excludes):
+    """Check named files even if they were missing, excluded or outside the four change stamps at capture."""
+    if not excludes:
+        return False
+    bases = {tree, entry.get("start"), entry.get("last_cwd")} - {None}
+    seen = set()
+    for _, role, value in source:
+        if role not in "UAT":
+            continue
+        for match in PATH.finditer(value):
+            name = match[0]
+            if name in seen:
+                continue
+            seen.add(name)
+            if len(seen) > 64 or any(
+                transcripts.under(os.path.realpath(os.path.join(b, name)), excludes) for b in bases
+            ):
+                return True
+    return False
+
+
+def rows(entry, excludes=()):
     """Only whole archived entries, with byte positions from the end. Reject a changed or ambiguous source."""
-    return parse_rows(_tail(entry))
+    source = parse_rows(_tail(entry))
+    return [] if references_excluded(source, entry, entry["handoff"]["tree"], excludes) else source
 
 
 def user_request(row):

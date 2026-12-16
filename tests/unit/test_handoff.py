@@ -301,6 +301,8 @@ def test_investigation_without_a_reply_quotes_the_actual_request():
         assert item and request in item["block"] and "No final reply" in item["block"], call
         assert "LOCAL_OUTPUT" not in item["block"] and "I'll take" not in item["block"]
         assert [p[1] for p in item["proofs"]] == ["U", "T"]
+        paused = _captured("U: " + request + investigation + "\nU: [Request interrupted by user]")
+        assert paused and request in paused["block"], call
         for prompt in ("Thanks!", "What happened?", "I need to fix the timeout myself.", "Fix it."):
             assert not _captured("U: " + prompt + investigation), prompt
         assert not _captured("U: " + request + investigation + "\nA: Done.")

@@ -90,7 +90,7 @@ def _build(pdir, selected, excludes):
 
     _, entry, at, head = selected
     mark = entry["handoff"]
-    rows = evidence.rows(entry)
+    rows = evidence.rows(entry, excludes)
     if not rows:
         return None
     # An explicit request must not bring back text the user removed or corrected in a linked note.

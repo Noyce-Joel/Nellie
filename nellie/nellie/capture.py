@@ -54,10 +54,11 @@ def capture_session(
         e["ended"] = (
             e["ended"] and not reopened
         ) or ended  # sticky against a late Stop; SessionStart (a resume) re-opens
-        if e["ended"] or reopened:
-            e.pop("active_checkout", None)
-            if scope and not e["ended"]:
-                e["active_checkout"] = scope
+        if reopened:
+            # Keep this through SessionEnd. The final slice may carry no branch of its own.
+            e.pop("registered_checkout", None)
+            if scope:
+                e["registered_checkout"] = scope
         if root:
             e.setdefault("root", root)
         if start:  # the folder it started in: what exclude_paths is checked against

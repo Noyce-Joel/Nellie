@@ -25,7 +25,7 @@ def _cases():
     def add(sid, age=1, *, directory=logs, root=repo, branch="main", text=None):
         path = directory / (sid + ".jsonl")
         entry = archive.new_entry(sid, "key")
-        entry.update(start=str(repo), active_checkout=list(checkout[:2]))
+        entry.update(start=str(repo), registered_checkout=list(checkout[:2]))
         state["sessions"][str(path)] = entry
         path.write_text(
             json.dumps(
@@ -62,8 +62,9 @@ def test_scope_age_and_ties_precede_extraction():
         _, ended = add("ended")
         ended["ended"] = True
         assert latest() is None
-        add("good")
+        path, _ = add("good")
         assert [r[1:] for r in latest()[2]] == [["U", "good"]]
+        assert latest(str(path.parent)) is None
         assert latest(str(repo)) is None and latest(source="codex") is None
         add("tie")
         assert latest()[1:] == (None, None)

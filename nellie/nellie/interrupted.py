@@ -58,6 +58,8 @@ def _turn(lines, entry, checkout, excludes):
         return None
     text = transcripts.shrink(lines, sid=entry["sid"], excludes=excludes, context=dict(context))
     rows = evidence.parse_rows((text + "\n").encode("utf-8", errors="replace"))
+    if evidence.references_excluded(rows, entry, checkout[0], excludes):
+        return None
     return (stamp, rows) if any(evidence.user_request(r) for r in rows) else None
 
 
@@ -69,13 +71,14 @@ def latest(state, key, checkout, event, source, excludes, now):
         if (
             entry.get("key") != key
             or entry.get("ended")
-            or entry.get("active_checkout") != list(checkout[:2])
+            or entry.get("registered_checkout") != list(checkout[:2])
             or path == event.get("transcript_path")
             or entry.get("sid") == event["session_id"]
             or entry.get("handoff", {}).get("dismissed")
         ):
             continue
-        if any(transcripts.under(os.path.realpath(p), excludes) for p in (entry["start"], entry.get("last_cwd")) if p):
+        paths = path, entry["start"], entry.get("last_cwd")
+        if any(transcripts.under(os.path.realpath(p), excludes) for p in paths if p and excludes):
             continue
         client = _client(path)
         if not client or source not in ("any", client):
