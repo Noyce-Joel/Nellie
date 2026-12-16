@@ -21,8 +21,9 @@ the system's `/usr/bin/python3`. Nothing is downloaded or installed.
 - **Before a Bash call**: a rule you typed with `ask:` or `deny:` makes Claude Code ask or refuse. A command that
   only reads inside `~/.nellie` (grep, find, ls, cat, head, tail, wc), and a Read there, is approved without a prompt.
 
-It ships one skill, `nellie-rule`, which runs only when you call it: the agent types a rule you dictate into
-`~/.nellie`. It is a markdown file, with no code of its own.
+Two optional skills run only when you call them. `nellie-rule` saves a rule you dictate.
+Use `/nellie:nellie-profile` in Claude Code or `$nellie-profile` in Codex to draft and review the background
+shared with both clients in every enabled project. You can also edit `~/.nellie/profile.md` directly.
 
 ## What it sends, and where
 
@@ -34,6 +35,8 @@ It ships one skill, `nellie-rule`, which runs only when you call it: the agent t
 - **Client context.** The receiving client and its provider can see the digest, reminders and any pickup excerpt
   you request, including redacted text from the other client. Set `"handoff": "off"` in `~/.nellie/options.json`
   to disable both forms of handoff.
+- **Profile review.** Your current provider sees the draft and any project excerpts you request in chat.
+  Skipping the save leaves the chat history intact. Profile review adds no background calls.
 
 Secrets are redacted by shape before anything is stored or sent, and text inside `<private>…</private>` is dropped.
 Set `model` to `none` to stop background model calls. [Privacy policy](https://github.com/Noyce-Joel/Nellie/blob/main/PRIVACY.md).

@@ -167,13 +167,18 @@ def show(view=None):
     pdir = projects.project_dir(root, False)
     if projects.blocked(os.path.basename(pdir) if pdir else "", root, os.getcwd()):
         return message("no memory for this folder: disabled or excluded")
-    if pdir and os.path.exists(inject.render_marker(pdir)):
-        render()
-        if os.path.exists(inject.render_marker(pdir)):
-            return message("memory refresh pending for this folder")
     f = os.path.join(pdir, "inject.json") if pdir else None
+    profile = disk.stat(config.USER)
+    marker = inject.render_marker(pdir) if pdir else None
+    profile_newer = profile and profile[0] > (disk.stat(f or config.GLOBAL) or (0,))[0]
+    if profile_newer or (marker and os.path.exists(marker)):
+        render()
+        if marker and os.path.exists(marker):
+            return message("memory refresh pending for this folder")
+    # Match SessionStart even before this folder has a project digest.
+    out = (disk.load(f, {}) if f else {}) or disk.load(config.GLOBAL, {})
     text = (
-        handoff.context(disk.load(f, {}) if f else {}, pdir, os.getcwd())
+        handoff.context(out, pdir, os.getcwd())
         .get("hookSpecificOutput", {})
         .get("additionalContext", "no memory yet for this folder" + (f" ({f})" if f else ""))
     )
@@ -184,6 +189,7 @@ def show(view=None):
 
 USAGE = """usage: nellie <command>
   doctor     check local memory without making changes [--json]
+  profile    review shared background for Claude Code and Codex [--help]
   status     last success and error, pause, pending text, calls today
   show       the digest a new session in this folder would get
   why        inspect this checkout’s handoff and sources [id] [--dismiss]
@@ -212,6 +218,10 @@ def main():
         from nellie import doctor
 
         sys.exit(doctor.run(args, view))
+    if name == "profile":
+        from nellie import profile
+
+        sys.exit(profile.run([a for a in args if a != "--plain"], view))
     if name == "why":
         return handoff.why([a for a in args if a != "--plain"], view)
     if name == "adopt":

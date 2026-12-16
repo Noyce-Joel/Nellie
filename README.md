@@ -52,6 +52,8 @@ Inside a Claude Code session, the same two commands start with `/plugin` instead
 
 That's it. Every setting has a default. Start a new session and work as usual: the next session in the same repo opens with what this one learned.
 
+**Give new projects some background (optional).** Run `/nellie:nellie-profile` in Claude Code or `$nellie-profile` in Codex. Tell Nellie what you keep having to explain, or invite it to draft from recent messages in this project. [Review the exact lines](docs/REFERENCE.md#your-profile) before sharing them across projects.
+
 To start with memory of the sessions you've already had, run this once. It archives the last 30 days and makes no model call itself ([details](docs/REFERENCE.md#commands)):
 
 ```bash
@@ -82,6 +84,7 @@ Run [`nellie why`](#commands) locally for the redacted excerpts and line numbers
 - 🔎 **History that outlives cleanup.** Claude Code deletes its transcripts after 30 days by default. Nellie keeps a redacted, searchable archive of every session, up to 200 MB (thousands of sessions), and tells Claude how to search it for what you actually said.
 - 🗂️ **Open work stays current.** A summary can close a task when its owner confirms the whole action. GitHub checks track pull requests separately. [See how to recover a task](docs/REFERENCE.md#remember-change-or-forget-something).
 - 👤 **Your rules come first.** An instruction you state as standing, or a correction, becomes a short rule at the top of every session, with your own words kept beside it. A rule you type can also make Claude Code [ask, or refuse](docs/REFERENCE.md#rules-that-ask-first), before a matching command.
+- 👋 **A profile you control.** “I build tools for teachers. I know Python and learn SQL best from examples.” Both clients can use this background in every enabled project. Edit it in Markdown or review changes in chat. Background summaries leave it alone.
 - 🎯 **The right fact when it applies.** Before an edit, the stored facts that name that file; on a prompt, the facts that share the names it uses. Decided by code, and silent when nothing matches.
 - 📝 **Plain markdown you own.** Everything lives in `~/.nellie`: read it, grep it, back it up by copying one folder. [Your edits stick](#your-edits-stick), and nothing is written into your repo.
 - 🔒 **Secrets are redacted.** Always, before anything is stored or sent. Anything in `<private>…</private>` is dropped, and folders you exclude are never recorded.
@@ -187,6 +190,8 @@ alias nellie='python3 ~/.claude/plugins/marketplaces/nellie/nellie/nellie'
 nellie doctor            # check local memory, archives, reminders and handoffs without changing them
 nellie doctor --json     # the same checks as structured data
 nellie status            # last success and error, any pause, what's pending, calls today
+nellie profile           # review shared background and how much fits
+nellie profile --undo    # undo the last profile save if the file is unchanged
 nellie show              # the digest a new session in this folder would get
 nellie why               # inspect this checkout’s current handoff and the redacted evidence
 nellie why --dismiss     # hide this handoff in both clients, preserving the notes and archive

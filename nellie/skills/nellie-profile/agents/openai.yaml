@@ -1,0 +1,6 @@
+interface:
+  display_name: "Nellie profile"
+  short_description: "Review the background shared across your projects"
+  default_prompt: "Use $nellie-profile to help me review what future sessions should know about me."
+policy:
+  allow_implicit_invocation: false

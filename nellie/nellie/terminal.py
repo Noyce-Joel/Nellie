@@ -154,6 +154,7 @@ class View:
         self.heading("Status", f"{len(data['failing'])} failing  ·  {skipped} skipped")
         self.field("Calls today", f"{calls:,} / {cap:,}", WARN if calls >= cap else ACCENT)
         self.field("Pending", f"{data['pending_chars']:,} characters")
+        self.field("Profile", "nellie profile  ·  Optional background for both clients")
         if "backlog" in data:
             self.field("Backlog", f"{data['backlog']} session{'s' if data['backlog'] != 1 else ''}")
         if until and until > time.time():

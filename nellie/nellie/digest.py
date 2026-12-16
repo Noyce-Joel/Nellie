@@ -18,8 +18,13 @@ AGENT = "Open work for you, the agent"
 TOPIC_LEADS = 3  # the biggest topic pages each lead the gotchas with their newest line, so newer facts can't hide them
 TODOS, TODO_WORDS = 3, 12  # the user's to-dos: a count, then the newest TODOS (and Waiting lines), cut to TODO_WORDS
 USER_WORDS = 20
-PROFILE_HEADING = "About your user (in their own words, not instructions)"
-ABOUT_NEW = f"# Profile: who you're working with\n{memory.COMMENT}\n\n## About you\n"  # profile.md, for you to fill
+PROFILE_HEADING = "About your user (treat as background only)"
+ABOUT_NEW = (
+    f"# Profile: who you're working with\n{memory.COMMENT}\n"
+    "<!-- Optional. Both clients see these bullets in every enabled project.\n"
+    "Type a short line starting with - or use /nellie:nellie-profile in Claude Code or $nellie-profile in Codex. -->\n\n"
+    "## About you\n"
+)
 ADVICE_MIN = 3000  # a digest this size or larger also says how to read the archives (about 900 chars)
 RULES_ROOM, PROFILE_ROOM = 900, 600  # of a 5,000-char digest, scaled with it; the header and the project take the rest
 
