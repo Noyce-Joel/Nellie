@@ -290,43 +290,59 @@ def start(key):
         sys.stdout.write(json.dumps(out, ensure_ascii=False))
 
 
-def why(args):
+def why(args, view=None):
     """Look up the exact redacted records locally. Reading full evidence is an explicit user action."""
+
+    def message(text):
+        return view.message("Handoff", text) if view else print(text)
+
     cwd = os.getcwd()
     pdir = projects.project_dir(projects.repo_root(cwd), False)
     item = context({}, pdir, cwd, inspect=True)
     if not item:
-        return print("No current handoff here. It may be disabled, expired, dismissed or missing its source.")
+        return message("No current handoff here. It may be disabled, expired, dismissed or missing its source.")
     facts = {p["id"] for p in item["proofs"] if isinstance(p, dict)}
     if any(arg not in {"--dismiss", item["ref"], *facts} for arg in args):
-        return print("That handoff is no longer current here. Run nellie why for the latest one.")
+        return message("That handoff is no longer current here. Run nellie why for the latest one.")
     entry = item["entry"]
     if "--dismiss" in args:
         with schedule.lock():
             state = schedule.load()
             current = state["sessions"].get(item["path"], {})
             if current.get("handoff") != entry["handoff"]:
-                return print("The handoff changed. Run nellie why again.")
+                return message("The handoff changed. Run nellie why again.")
             current["handoff"]["dismissed"] = True
             config.save(config.STATE2, state)
-        return print("Dismissed this handoff for both clients. Its archive and memory are unchanged.")
-    print(item["block"])
-    print("\nLatest activity on this branch and checkout ·", _clean(memory.home(entry["handoff"]["tree"])))
-    print("Archive ·", _clean(memory.home(entry["archive"]), 512))
-    print("The checkpoint records HEAD at capture. It cannot certify the tested commit or a clean workspace.")
+        return message("Dismissed this handoff for both clients. Its archive and memory are unchanged.")
+    tree, path = _clean(memory.home(entry["handoff"]["tree"])), _clean(memory.home(entry["archive"]), 512)
+    caution = "The checkpoint records HEAD at capture. It cannot certify the tested commit or a clean workspace."
+    if not view:
+        print(item["block"])
+        print("\nLatest activity on this branch and checkout ·", tree)
+        print("Archive ·", path)
+        print(caution)
     with open(entry["archive"], "rb") as f:
         size = os.fstat(f.fileno()).st_size
         count = sum(chunk.count(b"\n") for chunk in iter(lambda: f.read(65536), b""))
         f.seek(-entry["handoff"]["size"], os.SEEK_END)
         tail = f.read(evidence.TAIL)
     if evidence.fingerprint(tail) != entry["handoff"]["hash"] or size != os.stat(entry["archive"]).st_size:
-        return print("Archive changed. Run nellie why again.")
+        return message("Archive changed. Run nellie why again.")
+    if view:
+        view.handoff(item, tree, path, caution)
     for proof in item["proofs"]:
         if isinstance(proof, dict):
-            print(f"  {proof['path']} [{proof['id']}]")
+            if view:
+                view.field(f"[{proof['id']}]", proof["path"], size=18)
+            else:
+                print(f"  {proof['path']} [{proof['id']}]")
         else:
             offset, role, content, *position = proof
             if position and position[0] > 400:
                 content = "…" + redact.redact(content)[position[0] - 160 :]
             lineno = count - tail[-offset:].count(b"\n") + 1
-            print(f"  L{lineno} {role}: {_clean(content, 600)}")
+            excerpt = _clean(content, 600)
+            if view:
+                view.source(lineno, role, excerpt)
+            else:
+                print(f"  L{lineno} {role}: {excerpt}")

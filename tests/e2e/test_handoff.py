@@ -6,7 +6,7 @@ import os
 import re
 from pathlib import Path
 
-from harness import T, env, fresh_home, ledger_rows, nellie, run_hook, sessions, wait_for
+from harness import T, env, fresh_home, ledger_rows, nellie, run_hook, sessions, terminal, wait_for
 
 USER = "Use the event ID as the retry key."
 STEP = "Fix the timeout in src/retry.py and rerun test_retry."
@@ -142,6 +142,25 @@ def test_edited_or_removed_evidence_cannot_revive_a_handoff():
     assert "Resume ·" not in _start(repo, e)
     path.unlink()
     assert "Resume ·" not in _start(repo, e)
+
+
+def test_terminal_why_groups_linked_facts_and_verified_archive_lines():
+    _, repo, e, entry, src, _ = _story("terminal", codex=True)
+    e["NO_COLOR"] = "1"
+    src.write_text("# changed\n")
+    fact = entry["handoff"]["decision"]["id"]
+    text = terminal("why " + fact, e, repo)
+    assert text.index("Handoff") < text.index(USER) < text.index(STEP) < text.index("Evidence"), text
+    assert "1 failed, 2 passed" in text and "src/retry.py touched" in text, text
+    assert "topics/billing.md" in text and f"[{fact}]" in text and "do-not-print-me" not in text, text
+    assert "TOOL-OUTPUT-LOCAL-ONLY" in text and "TOOL-OUTPUT-LOCAL-ONLY" not in terminal("show", e, repo)
+    lines = Path(entry["archive"]).read_text().splitlines()
+    for role in ("User", "Agent", "Tool", "Result"):
+        match = re.search(rf"L(\d+)\s+{role}\b", text)
+        assert match and lines[int(match[1]) - 1].startswith(role[0] + ": "), text
+    assert terminal("why --plain", e, repo) == nellie("why", e=e, cwd=repo)
+    assert "Dismissed" in terminal("why --dismiss", e, repo)
+    assert "No current handoff" in terminal("why", e, repo)
 
 
 def test_before_distillation_and_on_a_different_branch():

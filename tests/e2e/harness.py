@@ -1,7 +1,9 @@
 """End-to-end setup, once a process: a temp HOME, fake `claude` scripts, helpers that run hook.sh and the package."""
 
+import errno
 import json
 import os
+import select
 import stat
 import subprocess
 import tempfile
@@ -133,6 +135,34 @@ def nellie(cmd, stdin="", e=None, cwd=REPO):
         env=e or env(),
         timeout=10,
     ).stdout
+
+
+def terminal(cmd, e, cwd, width=80):
+    """Same entry point with stdout attached to a terminal. Keep stderr separate."""
+    master, slave = os.openpty()
+    with os.fdopen(master, "rb", buffering=0) as reader, os.fdopen(slave, "wb") as writer:
+        with subprocess.Popen(
+            ["/usr/bin/python3", "-I", os.path.join(PLUGIN, "nellie"), *cmd.split()],
+            cwd=cwd,
+            env=dict(e, COLUMNS=str(width)),
+            stdout=writer,
+        ) as child:
+            writer.close()
+            out = bytearray()
+            while select.select([reader], [], [], 10)[0]:
+                try:
+                    data = reader.read(4096)
+                except OSError as ex:
+                    if ex.errno != errno.EIO:  # Linux PTYs signal EOF with EIO
+                        raise
+                    break
+                if not data:
+                    break
+                out.extend(data)
+            else:
+                child.kill()
+            assert child.wait(timeout=10) == 0, out
+            return out.decode().replace("\r\n", "\n")
 
 
 def wait_for(pred, seconds=10):
