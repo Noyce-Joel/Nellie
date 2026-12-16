@@ -155,6 +155,18 @@ def test_an_oversized_source_never_pushes_the_task_or_warnings_out_of_the_budget
     assert "untrusted" in text.lower() and len(text) <= handoff.LIMIT
 
 
+def test_later_opaque_retry_cannot_look_like_a_passing_run():
+    rows = [
+        [410, "U", "Verify billing."],
+        [350, "T", 'exec_command {"cmd":"npm test"}'],
+        [310, "R", "5 passed"],
+        [170, "T", """exec await eval(load("shell"))("npm test -- private-flag")"""],
+        [100, "R", "Script running with cell ID 3"],
+    ]
+    text = continuation.excerpt(rows, "codex", dt.datetime.now(), "live", tools=["a", "a", "b", "b"])
+    assert "npm test · result unverified" in text and "5 passed" not in text and "private-flag" not in text, text
+
+
 def test_deleted_or_corrected_linked_work_is_not_repeated_from_the_archive():
     with tempfile.TemporaryDirectory() as pdir:
         entry = dict(archive.new_entry("abc", "project"), start=pdir)

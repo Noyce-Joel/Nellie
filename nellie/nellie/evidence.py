@@ -275,7 +275,10 @@ def link(entry, ops, memory_path, written, text):
 
 
 # Summarize an observed result, never send raw tool output. A successful tool call alone proves no test passed.
-TEST = re.compile(r"(?:(?:uv run|python3? -m) )?(?:pytest|unittest)|(?:npm|pnpm|yarn|cargo|go) test|(?:jest|vitest)")
+TEST = re.compile(
+    r"(?:(?:uv run|python3? -m) )?(?:pytest|unittest)|(?:npm|pnpm|yarn|cargo|go) test|jest|vitest"
+    r"|(?:/usr/bin/)?python3? (?:-I )?(?:-B )?tests/run\.py"
+)
 COUNT = r"\d+ (?:failed|passed|skipped|errors?|xfailed|xpassed)"
 COUNTS = re.compile(r"\b" + COUNT + r"\b")
 # The archive flattens stdout. Look for a short summary or the final pytest or Jest summary marker.
@@ -292,6 +295,15 @@ EXEC = r"await\s+tools\.exec_command\(\s*\{(?P<args>[^{}]+)\}\s*\)"
 ASSIGN = r"(?:const|let|var)\s+(?P<var>[a-zA-Z_]\w*)\s*=\s*"
 PRINT = r"(?:\s*;\s*|[ \t]*\n\s*)text\(\s*(?P=var)(?P<output>\.output)?\s*\)"
 ARG = re.compile(r"""(['"]?)(?P<key>\w+)\1\s*:\s*(?:(['"`])(?P<string>[\w :./=-]+)\3|[0-9]+)""")
+
+# A script can name a runner even if the helper is opaque, still running or cut off. Only the
+# fixed name at the start of a command literal is safe to quote. This cannot prove the command ran.
+TEST_REFERENCE = re.compile(
+    r"exec\s+(?:(?:text\(\s*\(?\s*|(?:const|let|var)\s+\w+\s*=\s*)?"
+    r"""await\s+tools\.exec_command\(\s*\{\s*['"]?cmd['"]?\s*:\s*"""
+    r"""|await\s+eval\(load\(['"]\w+['"]\)\)\(\s*)['"\x60]"""
+    rf"""({TEST.pattern})(?=[\s'"\x60]|$)"""
+)
 
 
 def _exec_call(script):

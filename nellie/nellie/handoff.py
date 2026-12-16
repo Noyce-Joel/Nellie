@@ -163,6 +163,30 @@ def _investigation(source):
     return None
 
 
+def _tests(source, tools):
+    """Return display text, supporting rows and a failure flag. Never present a stale pass after an opaque retry."""
+    verified = {call[0]: (result, cmd, outcome) for call, result, cmd, outcome in evidence.checks(source, tools)}
+    seen, unknown, lines = set(), set(), []
+    for row in reversed(source):
+        if row[1] != "T":
+            continue
+        if row[0] in verified:
+            result, cmd, outcome = verified[row[0]]
+            runner = evidence.TEST.match(cmd)[0]
+            if runner in unknown:
+                continue
+            failed = result[1] == "E" or bool(re.search(r"\b(?:[1-9]\d* (?:failed|error)|exit [1-9])", outcome))
+            lines.append((f"Test output [T/{result[1]}] · {_clean(cmd, 64)} → {outcome}", (row, result), failed))
+            seen.add(runner)
+        elif (m := evidence.TEST_REFERENCE.match(row[2])) and m[1] not in seen:
+            lines.append((f"Test reference [T] · {m[1]} · result unverified", (row,), False))
+            unknown.add(m[1])
+            seen.add(m[1])
+        if len(lines) == 2:
+            break
+    return lines[::-1]
+
+
 def _build(pdir, selected, excludes):
     path, entry, t, head = selected
     mark = entry["handoff"]
@@ -194,13 +218,12 @@ def _build(pdir, selected, excludes):
     latest = max((i for i, row in enumerate(source) if row[1] == "U"), default=0)
     source = source[latest:]
     agent = source[-1] if source[-1][1] == "A" else None
-    tests = evidence.checks(source, mark.get("tools", []))
+    tests = _tests(source, mark.get("tools", []))
     unfinished = "open" in mark and not pending
-    for call, result, cmd, outcome in tests:
-        if result[1] == "E" or re.search(r"\b(?:[1-9]\d* (?:failed|error)|exit [1-9])", outcome):
-            unfinished = True
-        proofs.extend((call, result))
-        lines.append(f"Test output [T/{result[1]}] · {_clean(cmd, 64)} → {outcome}")
+    for line, rows, failed in tests:
+        unfinished |= failed
+        proofs.extend(rows)
+        lines.append(line)
     if "open" not in mark:
         if agent and (report := _report(agent[2], pending or archive_only)):
             quote, at = report

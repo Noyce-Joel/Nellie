@@ -266,6 +266,40 @@ def test_plain_agent_account_survives_a_summary_without_a_link():
         assert "Summary pending" in _captured(body, False)["block"]
 
 
+def test_an_unverified_codex_script_can_label_a_runner_but_never_trigger_startup():
+    for runner, script in (
+        ("npm test", """await eval(load('helper'))("npm test -- private-args | tee local.log")"""),
+        ("pytest", """text(await tools.exec_command({cmd:'pytest private-args',yield_time_ms:1}))"""),
+        ("yarn test", 'await eval(load("run"))("yarn test ' + "x" * 170),
+        ("tests/run.py", """await eval(load("run"))("/usr/bin/python3 -I -B tests/run.py private-args")"""),
+    ):
+        body = f"U: Verify billing.\nT: exec {script}\nR: Script running with session ID 342. 45 passed"
+        assert not _captured(body), runner
+        item = _captured(body + "\nA: I still need to fix the retry key.")
+        assert f"{runner} · result unverified" in item["block"], item["block"]
+        assert "private-args" not in item["block"] and "45 passed" not in item["block"]
+        assert any(p[1] == "T" for p in item["proofs"])
+    for script in ('text("npm test")', "const cmd = 'pytest';", "await eval(load('w'))('echo pytest')"):
+        item = _captured(f"U: Review.\nT: exec {script}\nA: I still need to fix billing.")
+        assert "result unverified" not in item["block"]
+
+
+def test_unverified_retry_supersedes_the_same_runner_but_not_a_separate_failure():
+    rows = [
+        [800, "T", 'exec_command {"cmd":"pytest"}'],
+        [600, "R", "2 failed"],
+        [500, "T", 'exec_command {"cmd":"npm test"}'],
+        [400, "R", "4 passed"],
+        [300, "T", """exec await eval(load('w'))('npm test -- package')"""],
+        [100, "R", "Script running"],
+    ]
+    lines = handoff._tests(rows, list("aabbcc"))
+    assert len(lines) == 2 and lines[0][2] and "2 failed" in lines[0][0], lines
+    assert "result unverified" in lines[1][0] and not lines[1][2], lines
+    lines = handoff._tests(rows[2:] + rows[:2], list("bbccaa"))
+    assert len(lines) == 2 and "result unverified" in lines[0][0] and lines[-1][2], lines
+
+
 def test_only_a_current_unconditional_agent_step_can_reopen_work():
     for tail in (
         "A: I reproduced it. Done.",
