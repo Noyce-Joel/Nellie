@@ -5,7 +5,7 @@ import tempfile
 
 from support import capture, captured_entry, distill_answer, fake_claude, process, rec, texts, write, write_transcript
 
-from nellie import disk, distill
+from nellie import disk, distill, edits
 
 
 def tasks(d, *lines):
@@ -45,7 +45,7 @@ def test_one_call_retires_only_the_confirmed_items_and_keeps_the_old_lines():
         assert other in shown and "deployment hooks" not in shown and "checkout extension" not in shown
         trash = disk.read(os.path.join(p, disk.TRASH))
         for line in (user, agent):
-            assert f"completed by claude-s1 · memory.md · - {line}\n" in trash, trash
+            assert f"completed on 2026-11-03 by claude-s1 · memory.md · - {line}\n" in trash, trash
         assert not os.path.exists(os.path.join(p, disk.FORGOTTEN))
         # Completion is not a permanent veto. A later session can reopen the task.
         e = captured_entry(d, [rec("user", "The deployment hooks changed. I need to approve them again.")], "s2")
@@ -132,6 +132,7 @@ def test_same_subject_is_not_enough_and_passive_reports_work():
         ("approve the release checks", "The release checks are approved.", True),
         ("install and verify the extension", "The extension has been installed and verified.", True),
         ("run the billing tests", "Ran the billing tests.", True),
+        ("verify the build", "I verified the build. No issues found.", True),
         ("review src/Code.py", "I reviewed src/code.py.", False),
         ("publish ABC-123", "I published ABC-124.", False),
         ("publish spec", "I published specd.", False),
@@ -195,7 +196,7 @@ def test_only_a_direct_user_cancellation_can_delete_a_task():
             op = dict(op="delete", id="o1", quote=quote)
             assert distill_answer(e, mp, [op])[0] == (int(gone), int(not gone)), message
             if gone:
-                assert "cancelled by claude-s1" in disk.read(os.path.join(d, "p", disk.TRASH))
+                assert "cancelled on 2026-11-03 by claude-s1" in disk.read(os.path.join(d, "p", disk.TRASH))
 
 
 def test_a_weekly_tidy_can_deduplicate_but_never_infer_completion():
@@ -210,3 +211,100 @@ def test_a_weekly_tidy_can_deduplicate_but_never_infer_completion():
         bare = dict(op="delete", id="o1")
         assert distill.commit(e, mp, {"ops": [bare]}, disk.read(mp), prep["pending"]) == (0, 1)
         assert "[o1]" in disk.read(mp)
+
+
+def test_a_cancellation_cannot_choose_between_identical_user_and_agent_steps():
+    with tempfile.TemporaryDirectory() as d:
+        action = "review the deployment checklist"
+        mp = tasks(d, f"[o1] 2026-11-02 · You: {action}", f"[o2] 2026-11-02 · Agent: {action}")
+        quote = f"Cancel {action}."
+        e = captured_entry(d, [rec("user", quote)])
+        ops = [dict(op="delete", id=i, quote=quote) for i in ("o1", "o2")]
+        assert distill_answer(e, mp, ops)[0] == (0, 2)
+        assert texts(mp) == ["You: " + action, "Agent: " + action]
+
+
+def test_a_report_must_be_final_even_when_the_summary_omits_the_tool_result():
+    claim = "I verified the build."
+    tool = rec("assistant", [{"type": "tool_use", "name": "Bash", "input": {"command": "make check"}}])
+    result = rec("user", [{"type": "tool_result", "content": "1 failed"}])
+    for messages, accepted in (
+        ([rec("assistant", claim + " Scratch that. The build is red.")], False),
+        ([rec("assistant", claim + " I take that back.")], False),
+        ([rec("assistant", claim), tool, result], False),
+        ([rec("assistant", claim + " No issues found.")], True),
+    ):
+        with tempfile.TemporaryDirectory() as d:
+            mp = tasks(d, "[o1] 2026-11-02 · Agent: verify the build")
+            e = captured_entry(d, messages)
+            outcome, prep = distill_answer(e, mp, [complete("o1", claim)])
+            assert "1 failed" not in prep["pending"][0]
+            assert outcome == (int(accepted), int(not accepted)), messages
+
+
+def test_matching_prs_or_many_common_terms_do_not_merge_different_tasks():
+    with tempfile.TemporaryDirectory() as d:
+        targets = [
+            "merge backend PR #123",
+            "merge webapp PR #123",
+            "review webapp PR #123",
+            "review deployment checklist for the staging release",
+            "review deployment checklist for the production release",
+        ]
+        mp = tasks(d)
+        e = captured_entry(d, [rec("user", "Please " + ", then ".join(targets))])
+        ops = [dict(op="add", type="open", owner="agent", text=t) for t in targets]
+        distill_answer(e, mp, ops + [ops[0]])
+        assert texts(mp) == ["Agent: " + t for t in targets]
+
+
+def test_a_weekly_tidy_cannot_replace_an_open_item_with_a_completion():
+    with tempfile.TemporaryDirectory() as d:
+        mp = tasks(d, f"[o1] {disk.utc_today()} · Agent: verify the build")
+        e = {"distilled": 0}
+        prep = distill.prepare(e, mp, reviewed={})
+        ops = [
+            dict(op="update", id="o1", text="completed"),
+            dict(op="touch", id="o1"),
+            dict(op="add", type="open", owner="agent", text="replace the build"),
+        ]
+        assert distill.commit(e, mp, {"ops": ops}, prep["snap_md"], prep["pending"]) == (0, 3)
+        assert disk.read(mp) == prep["snap_md"]
+
+
+def test_catch_up_cannot_revive_a_retired_task_but_a_later_session_can():
+    with tempfile.TemporaryDirectory() as d:
+        action = "review the deployment checklist"
+        mp = tasks(d, f"[o1] 2026-11-01 · Agent: {action}")
+        quote = "Cancel task o1."
+        e = captured_entry(d, [rec("user", quote)])
+        assert distill_answer(e, mp, [dict(op="delete", id="o1", quote=quote)])[0] == (1, 0)
+        add = dict(op="add", type="open", owner="agent", text=action)
+        old = captured_entry(d, [rec("user", action, ts="2026-11-01T10:00:00Z")], "old")
+        assert distill_answer(old, mp, [add, dict(add, text="check staging")])[0] == (1, 1)
+        assert texts(mp) == ["Agent: check staging"] and "[o1]" not in disk.read(mp)
+        again = captured_entry(d, [rec("user", action, ts="2026-11-04T10:00:00Z")], "again")
+        assert distill_answer(again, mp, [add])[0] == (1, 0)
+        assert texts(mp) == ["Agent: check staging", "Agent: " + action]
+
+
+def test_only_recent_local_retirements_affect_allocations_and_manual_restore():
+    with tempfile.TemporaryDirectory() as d:
+        original = "[o7] 2026-11-01 · Agent: verify the build"
+        mp = tasks(d, original)
+        claim = "I verified the build."
+        e = captured_entry(d, [rec("assistant", claim)])
+        assert distill_answer(e, mp, [complete("o7", claim)])[0] == (1, 0)
+        trash = os.path.join(d, "p", disk.TRASH)
+        row = disk.read(trash)
+        # A large history, sliced inside a multi-byte character. Only the tail can influence a new allocation.
+        write(trash, row.replace("o7]", "o99]") + "é" * edits.RECENT_TRASH_BYTES + "\n" + row)
+        assert edits.recent_tasks(mp, "2026-11-02") == (7, {"Agent: verify the build"})
+        assert edits.recent_tasks(mp, "2026-11-03") == (7, set())
+        write(mp, disk.read(mp) + "- You: verify the build\n")
+        assert edits.settle_file(mp, "2026-11-03")
+        assert "[o8!]" in disk.read(mp)
+        write(mp, disk.read(mp) + "- " + original + "\n")
+        assert texts(mp) == ["You: verify the build", "Agent: verify the build"]
+        write(trash, row + "x" * edits.RECENT_TRASH_BYTES)
+        assert edits.recent_tasks(mp, "2026-11-02") == (0, set())

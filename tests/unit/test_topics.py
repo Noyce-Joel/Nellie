@@ -384,14 +384,14 @@ def run_consolidation(mp, ops, reviewed=None):
 
 def test_consolidation_files_45_flat_facts_into_pages_without_eviction():
     """The first consolidation moves memory.md's own decisions and gotchas onto up to 8 new pages (the rest to
-    general), ids kept, nothing evicted; open facts update in place, never move; a preferences line Nellie didn't
+    general), ids kept, nothing evicted; open facts stay untouched; a preferences line Nellie didn't
     write stays as it is; no user fact is added; no file is deleted."""
     d = tempfile.mkdtemp()
     mp = os.path.join(d, "p", "memory.md")
     flat = [(f"{'d' if i < 30 else 'g'}{i + 1}", f"flat fact number {i + 1} about area {i % 10}") for i in range(45)]
     write(
         mp,
-        "# Memory: r\n\n## Open work\n- [o46] 2026-11-01 · open item\n\n## Decisions\n"
+        f"# Memory: r\n\n## Open work\n- [o46] {disk.utc_today()} · open item\n\n## Decisions\n"
         + "".join(f"- [{i}] 2026-11-01 · {t}\n" for i, t in flat if i[0] == "d")
         + "\n## Gotchas\n"
         + "".join(f"- [{i}] 2026-11-01 · {t}\n" for i, t in flat if i[0] == "g")
@@ -410,7 +410,7 @@ def test_consolidation_files_45_flat_facts_into_pages_without_eviction():
     ]
     (applied, rejected), prep = run_consolidation(mp, ops)
     assert prep["pending"][0] == "<consolidate/>", "no session text"
-    assert (applied, rejected) == (47, 5), (applied, rejected)
+    assert (applied, rejected) == (46, 6), (applied, rejected)
     made = sorted(x[:-3] for x in os.listdir(os.path.join(d, "p", "topics")) if x.endswith(".md"))
     assert made == ["area-0", "area-1", "area-2", "area-3", "area-4", "area-5", "area-6", "area-7", "general", "old"], (
         made
@@ -422,7 +422,7 @@ def test_consolidation_files_45_flat_facts_into_pages_without_eviction():
     )
     assert all(len(texts(page(d, s))) <= distill.PAGE_FACTS for s in made)
     assert texts(page(d, "general")) == [t for n, (_, t) in enumerate(flat) if n % 10 in (8, 9)], "past 8 new topics"
-    assert texts(mp) == ["open item, still"] and "\n- [p47] 2026-11-01 · tabs not spaces\n" in open(mp).read(), (
+    assert texts(mp) == ["open item"] and "\n- [p47] 2026-11-01 · tabs not spaces\n" in open(mp).read(), (
         "open stays; the preference line is the user's"
     )
     assert os.path.exists(page(d, "old")) and texts(page(d, "old")) == [], "an emptied page stays on disk"

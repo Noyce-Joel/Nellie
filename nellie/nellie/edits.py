@@ -16,6 +16,11 @@ TRASH_NEW = (
     "# Lines Nellie took out or rewrote: date · why [by replacement id or session] · file · the old line.\n"
     "# Never shown or sent to a model. To restore one, copy the old line back into its file.\n"
 )
+RECENT_TRASH_BYTES = 256 << 10
+RETIRED = re.compile(
+    r"(?m)^- \d{4}-\d\d-\d\d · (?:completed|cancelled) on (\d{4}-\d\d-\d\d) by \S+ · memory\.md · "
+    r"- \[o(\d{1,12})\] \d{4}-\d\d-\d\d · (.+)$"
+)
 
 ANCHOR = re.compile(r"#\d+\b|\b[A-Z]{2,}-\d+\b")  # a PR number, a ticket key
 NOTE = re.compile(
@@ -38,17 +43,21 @@ def same_owner(f, op):
 
 
 def repeats(text, facts):
-    """The stored fact a new one repeats, or None: the same words; or the two share 70% of the shorter one's terms()
-    (5 terms at least); or, for open work, a PR number or ticket key and a third of them. Never a pinned fact: that one is yours.
+    """Owned tasks must match exactly. Otherwise: the same words; or the two share 70% of the shorter one's terms()
+    (5 terms at least); or, for legacy unowned tasks, a PR number or ticket key and a third of them. Never a pinned fact.
     ponytail: word overlap, not meaning; two facts on one subject that differ in a few words would merge, so the bar
     is high and short facts never match."""
     t, a = set(memory.terms(text)), set(ANCHOR.findall(text))
     for f in facts:
-        if f["type"] == "open" and _owner(text) != _owner(f["text"]):
-            continue  # different people can have the same task
+        if f.get("pin"):
+            continue
+        if f["type"] == "open" and (_owner(text) or _owner(f["text"])):
+            if text == f["text"]:
+                return f
+            continue  # different actions or repos can share even the same PR number
         u = set(memory.terms(f["text"]))
         share = len(t & u) / min(len(t), len(u)) if t and u else 0
-        if not f.get("pin") and (
+        if (
             text.lower() == f["text"].lower()
             or min(len(t), len(u)) >= 5
             and share >= 0.7
@@ -102,7 +111,7 @@ def _confirmed(original, op, excerpt):
         return False
     entries = re.split(r"\n(?=\S)", excerpt)
     start = next((i for i in reversed(range(len(entries))) if entries[i].startswith(role + ": ")), None)
-    if start is None or any(x.startswith(("U: ", "E: ", "S: ")) for x in entries[start + 1 :]):
+    if start is None or any(not x.startswith("A: ") for x in entries[start + 1 :]):
         return False
     row = entries[start]
     if role == "U" and not memory.user_words(row):
@@ -114,16 +123,23 @@ def _confirmed(original, op, excerpt):
             return False
         match = re.fullmatch(r"(?i)(?:please )?(?:cancel|drop|remove|delete|forget) (?:task )?(.+)", quote)
         match = match or re.fullmatch(r"(?i)(?:task )?(.+) is (?:obsolete|no longer needed)", quote)
-        return bool(match and match[1] in (original["id"], task))
-    turns = " ".join(x[3:] for x in entries[start:] if x.startswith(("U: ", "A: ")))
+        return bool(match and match[1] == original["id"])  # two owners can have the same task
+    # An arbitrary later sentence can retract a report without any recognizable negation.
+    whole = statement.rstrip(".!") == quote
+    statement = re.sub(r"(?i)(?<=[.!]) No (?:issues|errors)(?: found)?[.!]?$", "", statement)
+    if whole:
+        quote = statement.rstrip(".!")
+    if re.split(r"(?<=[.!?])\s+", statement)[-1].rstrip(".!") != quote:
+        return False
+    turns = " ".join([statement] + [x[3:] for x in entries[start + 1 :]])
     if re.search(
         r"(?i)\?|<pasted_content|\[(?:private|redacted)\]|\b(?:not|never|no|if|but|except|still|unless|"
         r"skip\w*|fail\w*|partial\w*|incomplete|pending|reopen\w*|actually|correction|wrong|again|"
-        r"undo|undone|revert\w*|rolled back|broken|remaining)\b|n['’]t\b",
+        r"undo|undone|revert\w*|rolled back|broken|remaining|scratch that|take that back)\b|n['’]t\b",
         turns,
     ):
         return False
-    return quote in (s.rstrip(".!") for s in re.split(r"(?<=[.!?])\s+", statement)) and _finished(task, quote)
+    return _finished(task, quote)
 
 
 def retire(mem, op, original, today, excerpt, sid):
@@ -136,9 +152,31 @@ def retire(mem, op, original, today, excerpt, sid):
             return False
     elif not _confirmed(original, op, excerpt):
         return False
-    gone(mem, original, "consolidate-delete" if not sid else "cancelled" if cancel else "completed", sid)
+    # The trash row's first date controls retention. Record the evidence day separately for out-of-order summaries.
+    why = "cancelled" if cancel else "completed"
+    gone(mem, original, f"{why} on {today}" if sid else "consolidate-delete", sid)
     mem["facts"].remove(original)
     return True
+
+
+def recent_tasks(path, today):
+    """On allocation only, reserve recent retired ids for restoration. A newer retirement also rules out a
+    catch-up add of precisely the same owned task. Same-day or subsequent sessions can reopen it."""
+    try:
+        with open(os.path.join(_folder(path), disk.TRASH), "rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            f.seek(max(0, size - RECENT_TRASH_BYTES - 1))
+            tail = f.read(RECENT_TRASH_BYTES + 1)
+    except FileNotFoundError:
+        return 0, set()
+    if size > RECENT_TRASH_BYTES:
+        tail = tail.partition(b"\n")[2]  # discard a partial row
+    floor, retired = 0, set()
+    for day, num, text in RETIRED.findall(tail.decode("utf-8", errors="replace")):
+        floor = max(floor, int(num))
+        if day > today:
+            retired.add(text)
+    return floor, retired
 
 
 def to_trash(before, after, why, key=str):
@@ -172,7 +210,7 @@ def cap(mem, n, kind=None):
     return len(old)
 
 
-def apply_ops(mem, ops, today, guard=None, floor=0, tombs=(), src="distill"):
+def apply_ops(mem, ops, today, guard=None, floor=0, tombs=(), src="distill", retired=()):
     """Apply model ops in place. Code, not the model, enforces ids and the word limit. `guard` maps each fact id to
     the text the model saw: an update or delete of a fact whose text has changed since (a hand edit made while the
     model ran) is dropped, and so is one of a pinned fact, always. New ids start above `floor`. An add or update whose
@@ -182,7 +220,6 @@ def apply_ops(mem, ops, today, guard=None, floor=0, tombs=(), src="distill"):
     newer fact. Weekly tidying preserves the dates of decisions and gotchas. Returns (applied, rejected)."""
     by_id = {f["id"]: f for f in mem["facts"]}
     nums = [int(f["id"][1:]) for f in mem["facts"] if f["id"][1:].isdigit()]
-    # ponytail: max+1 can reuse a deleted top id; harmless, the model sees current ids only
     next_n = max(nums + [floor]) + 1
     applied = rejected = 0
     for op in ops or []:
@@ -213,6 +250,9 @@ def apply_ops(mem, ops, today, guard=None, floor=0, tombs=(), src="distill"):
             # what it is, not its decisions
             text = "What: " + memory.clip_words(re.sub(r"(?i)^what:\s*", "", text), 15, True)
         text = memory.clip_words(text, memory.MAX_WORDS, True)
+        if kind == "add" and op.get("type") == "open" and text in retired:
+            rejected += 1
+            continue
         hit = tombstoned(text, tombs) if tombs and kind in ("add", "update") and text else None
         if hit:  # you deleted that line: it stays gone, whatever the wording. stderr is nellie.log
             print(f"nellie: tomb: {text} <- {hit}", file=sys.stderr)
@@ -339,7 +379,11 @@ def settle(mem, last, today, path):
             and not memory.FACT_LINE.match(ref)
             and section in memory.HEADING_TYPE
         ):  # not a second line with an id the file has twice
-            n = (top_id(path) if n is None else n) + 1
+            if n is None:
+                n = top_id(path)
+                if os.path.basename(path) == "memory.md":
+                    n = max(n, recent_tasks(path, today)[0])
+            n += 1
             f = {
                 "id": memory.TYPES[memory.HEADING_TYPE[section]][0] + str(n),
                 "type": memory.HEADING_TYPE[section],

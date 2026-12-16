@@ -14,7 +14,7 @@ RULES_MD = "rules.md"  # active lines per file
 # shown, never sent to a model; delete a line there to let Nellie store it again.
 FORGOTTEN = "forgotten.md"
 # trash.md, beside forgotten.md: every line a model op or a cap took out of a file there, or rewrote, verbatim. Never
-# shown, never sent to a model, never read by Nellie: grep it, and copy a line back to restore it.
+# shown or sent to a model. Task allocation checks recent retirements locally. Copy a line back to restore it.
 TRASH = "trash.md"
 
 
