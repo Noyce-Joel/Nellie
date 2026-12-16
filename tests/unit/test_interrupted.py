@@ -108,7 +108,10 @@ def test_long_turn_checks_every_sender_but_only_renders_recent_results():
         request = json.loads(path.read_text())
 
         def result(i, **kw):
-            block = dict(type="tool_result", tool_use_id=str(i), content=f"unused output {i}")
+            content = f"unused output {i}"
+            if i % 2:  # Codex exec prints a header and the value in separate text blocks.
+                content = [dict(type="input_text", text="Script completed"), dict(type="input_text", text=content)]
+            block = dict(type="tool_result", tool_use_id=str(i), content=content)
             return dict(request, message=dict(content=[block]), **kw)
 
         records = [request, result(0, origin=dict(handback=True, handbackReportText="Worker finished."))]

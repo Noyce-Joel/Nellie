@@ -34,7 +34,13 @@ def _plain_result(r):
     content = message.get("content") if isinstance(message, dict) else None
     if not isinstance(content, list) or len(content) != 1 or not isinstance(content[0], dict):
         return False
-    return content[0].get("type") == "tool_result" and isinstance(content[0].get("content"), str)
+    if content[0].get("type") != "tool_result":
+        return False
+    output = content[0].get("content")
+    # Codex exec can split the envelope and its payload into separate text blocks.
+    return isinstance(output, str) or (
+        isinstance(output, list) and all(isinstance(b, dict) and isinstance(b.get("text"), str) for b in output)
+    )
 
 
 def _turn(lines, entry, checkout, excludes):
