@@ -112,6 +112,12 @@ def status_cmd():
     )
 
 
+def doctor_cmd():
+    from nellie import doctor
+
+    sys.exit(doctor.run(sys.argv[2:]))
+
+
 def render():
     """show --render: hook.sh runs it at SessionStart when a memory file was saved after the digest it is about to print,
     which means you edited one, or when paths.tsv doesn't list the folder: a second clone of a repo is matched to its
@@ -161,6 +167,7 @@ def show():
 
 
 USAGE = """usage: nellie <command>
+  doctor     check local memory without making changes [--json]
   status     last success and error, pause, pending text, calls today
   show       the digest a new session in this folder would get
   why        inspect this checkout’s handoff and sources [id] [--dismiss]
@@ -174,6 +181,7 @@ def main():
         "hook": jobs.hook,
         "capture": lambda: capture_cmd("--sync" in sys.argv),
         "status": status_cmd,
+        "doctor": doctor_cmd,
         "retry": retry,
         "show": show,
         "why": lambda: handoff.why(sys.argv[2:]),
