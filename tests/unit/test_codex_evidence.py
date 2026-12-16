@@ -99,3 +99,42 @@ def test_calls_are_paired_by_id_and_retries_by_command_and_directory():
         (other, green, "pytest tests/test_api.py", "3 passed, exit 0"),
         (tool, green, "pytest tests/test_api.py", "3 passed, exit 0"),
     ], checks
+
+
+def test_latest_invocation_supersedes_even_a_late_success_or_an_unresolved_retry():
+    older = [100, "T", "exec " + CALL]
+    newer = [80, "T", "exec " + CALL]
+    failure = [50, "R", HEADER + RESULT]
+    success = [20, "R", HEADER + '{"exit_code":0,"output":"3 passed"}']
+    checks = evidence.checks([older, newer, failure, success], ["a", "b", "b", "a"])
+    assert checks == [(newer, failure, "pytest tests/test_api.py", "1 failed, 2 passed, exit 1")], checks
+    for key in ("b", "", "a"):
+        assert not evidence.checks([older, success, newer], ["a", "a", key])
+    assert not evidence.checks([older, success, newer, failure, success], ["a", "a", "b", "b", "b"])
+    assert not evidence.checks([older, success, newer, [10, "R", "Script running"]], ["a", "a", "b", "b"])
+    direct = [10, "T", 'exec_command {"cmd":"pytest tests/test_api.py"}']
+    assert not evidence.checks([older, success, direct], ["a", "a", "b"])
+
+
+def test_stdout_counts_must_look_like_a_current_summary_and_keep_failures_visible():
+    pytest = RAW.replace("npm test", "pytest")
+    for old in (
+        "previous run: 17 passed. ERROR: cannot open test file",
+        "previous run: 17 passed",
+        "previous run = 17 passed",
+        "17 passed yesterday",
+        "Tests: 17 passed. ERROR: cannot open test file",
+    ):
+        assert not _check(pytest, HEADER + old), old
+    assert _check(pytest, HEADER + ".. [100%] 2 passed in 0.01s") == [("pytest", "2 passed")]
+    assert _check(pytest, HEADER + "[100%] 1 failed, 1 warning in 0.02s") == [("pytest", "1 failed")]
+    assert _check(pytest, HEADER + "===== 1 failed, 2 passed in 1.05s =====") == [("pytest", "1 failed, 2 passed")]
+    assert _check(RAW, HEADER + "Tests: 2 failed, 5 passed, 7 total") == [("npm test", "2 failed, 5 passed")]
+    jest = "Test Suites: 1 failed, 1 total Tests: 2 failed, 5 passed, 7 total Snapshots: 0 total Time: 0.2 s"
+    assert _check(RAW, HEADER + jest) == [("npm test", "2 failed, 5 passed")]
+    assert _check(CALL, HEADER + '{"exit_code":1,"output":"previous run: 17 passed"}') == [
+        ("pytest tests/test_api.py", "exit 1")
+    ]
+    counts = "11 passed, 1 skipped, 2 xfailed, 3 xpassed, 4 failed"
+    assert "4 failed" in _check(pytest, HEADER + counts)[0][1]
+    assert "4 failed" in evidence.checks([[2, "T", "Bash pytest"], [1, "R", counts]], ["a", "a"])[0][3]

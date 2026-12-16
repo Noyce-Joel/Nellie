@@ -250,7 +250,15 @@ def link(entry, ops, memory_path, written, text):
 
 # Summarize an observed result, never send raw tool output. A successful tool call alone proves no test passed.
 TEST = re.compile(r"(?:(?:uv run|python3? -m) )?(?:pytest|unittest)|(?:npm|pnpm|yarn|cargo|go) test|(?:jest|vitest)")
-COUNTS = re.compile(r"\b\d+ (?:failed|passed|skipped|errors?|xfailed|xpassed)\b")
+COUNT = r"\d+ (?:failed|passed|skipped|errors?|xfailed|xpassed)"
+COUNTS = re.compile(r"\b" + COUNT + r"\b")
+# The archive flattens stdout. Look for a short summary or the final pytest or Jest summary marker.
+SUMMARY = re.compile(
+    r"(?:^|(?:^| )(?:Tests:|\[100%\]|={3,}) )"
+    rf"{COUNT}(?:, {COUNT})*"
+    r"(?:(?:, \d+ warnings?)?(?: in \d+(?:\.\d+)?s)?(?: =+)?"
+    r"|, \d+ total(?: Snapshots: \d+ total)?(?: Time: \d+(?:\.\d+)? ?s)?(?: Ran all test suites\.)?)$"
+)
 
 
 # Codex can wrap one shell call in JavaScript. Recognize the entire script, including what it printed.
@@ -303,7 +311,7 @@ def _exec_result(value, output_only):
     clipped = len(value) >= archive.ARCHIVE_RESULT_CHARS
     value = SCRIPT.sub("", value)
     if output_only:
-        if clipped or value.startswith(("Script ", "Process running ", "Warning: truncated output", "{", "[")):
+        if clipped or value.startswith(("Script ", "Process running ", "Warning: truncated output", "{")):
             return "", ""
         return value, ""  # text(r.output) omits process metadata
     if clipped:
@@ -322,24 +330,18 @@ def _exec_result(value, output_only):
 
 
 def checks(source, tools):
-    """Two latest test results tied to their actual tool calls. Unknown/missing IDs never count."""
-    calls, found = {}, {}
+    """Two latest test results by invocation, even if parallel retries finish in reverse order."""
+    results, seen, found = {}, set(), []
     records = [row for row in source if row[1] in ("T", "R", "E")]
-    for key, row in zip(tools[-len(records) :], records[-len(tools) :]):
-        if not key or tools.count(key) != 2:
+    for key, record in zip(reversed(tools), reversed(records)):
+        if record[1] != "T":
+            results[key] = record
             continue
-        _, role, value = row
-        if role == "T":
-            calls[key] = row
-            continue
-        call = calls.pop(key, None)
-        if not call:
-            continue
-        tool, _, cmd = call[2].partition(" ")
+        tool, _, cmd = record[2].partition(" ")
         cwd = ""
         if tool == "exec":
             wrapper = _exec_call(cmd)
-            if not wrapper or role != "R":
+            if not wrapper:
                 continue
             cmd, cwd, output_only = wrapper
         elif tool in ("exec_command", "shell_command"):
@@ -358,15 +360,29 @@ def checks(source, tools):
         test = TEST.match(cmd)
         if not test or cmd[test.end() : test.end() + 1] not in ("", " "):
             continue
+        # Even an unfinished or ambiguous retry supersedes an older result in the same directory.
+        if (cmd, cwd) in seen:
+            continue
+        seen.add((cmd, cwd))
+        if not key or tools.count(key) != 2 or key not in results:
+            continue
+        row = results[key]
+        _, role, value = row
         if tool == "exec":
+            if role != "R":
+                continue
             value, exit_info = _exec_result(value, output_only)
+            summary = SUMMARY.search(" ".join(value.split()))
+            value = summary[0] if summary else ""
         else:
             code = re.search(r"\b(?:Process exited with code|Exit code:?)[ ]+(\d{1,3})\b", value)
             exit_info = "exit " + code[1] if code else "tool error" if role == "E" else ""
-        counts = ", ".join(COUNTS.findall(value)[:4])
-        result = ", ".join(x for x in (counts, exit_info) if x)
-        # The latest retry supersedes an older failure only for the same command and working directory.
-        found.pop((cmd, cwd), None)
+        counts = COUNTS.findall(value)
+        if len(counts) > 4:
+            counts.sort(key=lambda c: not re.match(r"[1-9]\d* (?:failed|errors?)", c))
+        result = ", ".join(filter(None, [*counts[:4], exit_info]))
         if result:
-            found[cmd, cwd] = (call, row, cmd, result)
-    return list(found.values())[-2:]
+            found.append((record, row, cmd, result))
+            if len(found) == 2:
+                break
+    return found[::-1]
