@@ -106,6 +106,63 @@ def _change(mark, head, excludes):
     return "Check git status for uncommitted changes before resuming." if mark["branch"] else ""
 
 
+def _report(text, allow_single_label):
+    """Quote a concrete unfinished action or explicit blocker from the end of the final reply."""
+    if len(text) >= 8000:  # the archived reply may have been cut short
+        return None
+    last = evidence.step_sentence("A", text)
+    if not last:
+        return None
+    m = re.fullmatch(
+        r"(?i)^I(?: still (?:need|have) to (?:add|change|check|finish|fix|implement|patch|remove|run|rerun|"
+        r"test|update|verify|write)|(?:['’]m| am)(?: still)? blocked (?:by|on|because)|"
+        r" (?:was interrupted|had to stop|stopped) (?:before|while) (?:\w+ing|I could \w+)) +(.+)",
+        last,
+    )
+    if m and memory.terms(m[1]):
+        return _clean(last, 170), text.rindex(last)
+    hints = {}
+    for line in text.strip().split("\n")[-2:]:
+        m = re.fullmatch(
+            r"(?i)(?:[-*] )?(?:\*\*)?(next(?: step)?|stopped|blocked|remaining|todo)(?:\*\*)?:(?:\*\*)? +(.+)", line
+        )
+        if not m or evidence.step_sentence("A", line) != line:
+            hints.clear()
+            continue
+        key = "stop" if m[1].lower() in ("blocked", "stopped") else "next"
+        hints[key] = _clean(line, 85)
+    if hints and (allow_single_label or len(hints) == 2):
+        return " ".join(hints.values()), text.rindex(last)
+    return None
+
+
+def _investigation(source):
+    """A concrete change request followed only by inspection. Don't infer that edits remain to be made."""
+    user = source[0]
+    if user[1] != "U" or source[-1][1] not in "TRE":
+        return None
+    request = re.fullmatch(
+        r"(?i)(?:(?:can|could|would) you )?(?:please )?(?:add|change|fix|implement|refactor|remove|update|write) (.{1,160})",
+        user[2],
+    )
+    if not request or not memory.terms(request[1]) or re.search(r"(?i)\b(?:if|unless|optional)\b", request[1]):
+        return None
+    if any(r[1] == "S" or r[1] == "A" and re.search(r"(?i)\b(?:done|finished|completed)\b", r[2]) for r in source):
+        return None
+    calls = [r for r in source if r[1] == "T"]
+    if calls and all(
+        not re.search(r"[;&|<>\n]", r[2])
+        and re.match(
+            r'(?:Read|Glob|Grep) |(?:Bash |(?:exec_command|shell_command) \{"(?:cmd|command)":\s*")'
+            r"(?:cat|rg|grep|head|tail|ls|sed -n|git (?:status|diff|show|log)) ",
+            r[2],
+        )
+        for r in calls
+    ):
+        return user, calls[-1]
+    return None
+
+
 def _build(pdir, selected, excludes):
     path, entry, t, head = selected
     mark = entry["handoff"]
@@ -141,19 +198,16 @@ def _build(pdir, selected, excludes):
             unfinished = True
         proofs.extend((call, result))
         lines.append(f"Test output [T/{result[1]}] · {_clean(cmd, 64)} → {outcome}")
-    if agent and "open" not in mark:
-        # Only final, labelled reports. A plan before a later tool call may already have been carried out.
-        hints = {}
-        for m in re.finditer(
-            r"(?im)^(?:[-*] )?(?:\*\*)?(next(?: step)?|stopped|blocked|remaining|todo)(?:\*\*)?:(?:\*\*)? +(.+)$",
-            agent[2],
-        ):
-            key = "stop" if m[1].lower() in ("blocked", "stopped") else "next"
-            hints[key] = _clean(m[0], 85)
-        if hints and (pending or archive_only or len(hints) == 2):
-            report = " ".join(hints[k] for k in ("stop", "next") if k in hints)
-            lines.append(f"Agent report [A] · “{report}”")
-            proofs.append(agent)
+    if "open" not in mark:
+        if agent and (report := _report(agent[2], pending or archive_only)):
+            quote, at = report
+            lines.insert(0, f"Agent report [A] · “{quote}”")
+            proofs.append([*agent, at])
+            unfinished = True
+        elif entry["ended"] and (investigation := _investigation(source)):
+            user, call = investigation
+            lines.insert(0, f"Earlier request [U] · “{_clean(user[2], 180)}” · No final reply captured.")
+            proofs.extend((user, call))
             unfinished = True
     if not unfinished:
         return None

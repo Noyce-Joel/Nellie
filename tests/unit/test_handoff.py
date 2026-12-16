@@ -238,3 +238,102 @@ def test_resolved_failure_is_quiet_and_different_directories_do_not_cancel_each_
         [40, "R", "3 passed"],
     ]
     assert [c[-1] for c in evidence.checks(records, ["a", "a", "b", "b"])] == ["1 failed", "3 passed"]
+
+
+def _captured(body, distilled=True, model="haiku"):
+    tree, pdir = _fixture()
+    entry = _entry(tree, pdir)
+    _append(entry, body)
+    if distilled:
+        entry["distilled"] = entry["conv_len"]
+    with patch.object(config, "opt", return_value=model):
+        return handoff._build(pdir, ("chat", entry, dt.datetime.now(), entry["handoff"]["head"]), [])
+
+
+def test_plain_agent_account_survives_a_summary_without_a_link():
+    for report in (
+        "I still need to update src/retry.py and rerun the tests.",
+        "I’m blocked on the missing billing fixture.",
+        "I was interrupted before fixing the timeout in src/retry.py.",
+        "I had to stop before running test_retry.",
+        "I stopped before I could patch the webhook.",
+    ):
+        body = "U: Fix the timeout.\nA: I reproduced it. " + report
+        item = _captured(body)
+        assert item and report in item["block"] and "Agent report [A]" in item["block"], report
+        assert item["proofs"][0][1] == "A" and report in item["proofs"][0][2]
+        assert "Archive only" in _captured(body, False, "none")["block"]
+        assert "Summary pending" in _captured(body, False)["block"]
+
+
+def test_only_a_current_unconditional_agent_step_can_reopen_work():
+    for tail in (
+        "A: I reproduced it. Done.",
+        "A: I can update src/retry.py if you want.",
+        "A: I still need to update src/retry.py if we decide to support backoff.",
+        "A: I still need to update src/retry.py, but the request was cancelled.",
+        "A: I still need to think about this.",
+        "A: I still need to finish it.",
+        "A: I stopped before lunch.",
+        "A: I stopped here.",
+        "A: You still need to update src/retry.py.",
+        "A: I'll update src/retry.py and rerun the tests.",
+        "A: I still need to update src/retry.py. I’ve now done that.",
+        "A: Next: update src/retry.py.\n  Done.",
+        "A: Next: you need to update src/retry.py.",
+        "A: Next: I can update src/retry.py if you want.",
+        "A: Next: update src/retry.py. Done.",
+        "A: Example:\n  ```\n  I still need to update src/retry.py.\n  ```",
+        "A: I still need to update src/retry.py.\nT: Edit src/retry.py\nR: edited",
+        "A: I still need to update src/retry.py.\nA: Done.",
+        "A: I still need to update src/retry.py.\nU: Never mind.",
+        "S: I still need to update src/retry.py.",
+    ):
+        body = "U: Fix retries in src/retry.py.\n" + tail
+        assert not _captured(body) and not _captured(body, False), tail
+
+
+def test_investigation_without_a_reply_quotes_the_actual_request():
+    for call in ("Read src/retry.py", "Bash cat src/retry.py", 'exec_command {"cmd":"rg timeout src/retry.py"}'):
+        request = "Please fix the timeout in src/retry.py."
+        investigation = "\nT: " + call + "\nR: LOCAL_OUTPUT"
+        item = _captured("U: " + request + "\nA: I'll take a look." + investigation)
+        assert item and request in item["block"] and "No final reply" in item["block"], call
+        assert "LOCAL_OUTPUT" not in item["block"] and "I'll take" not in item["block"]
+        assert [p[1] for p in item["proofs"]] == ["U", "T"]
+        for prompt in ("Thanks!", "What happened?", "I need to fix the timeout myself.", "Fix it."):
+            assert not _captured("U: " + prompt + investigation), prompt
+        assert not _captured("U: " + request + investigation + "\nA: Done.")
+        assert not _captured("U: " + request + investigation + "\nU: Stop.")
+        assert not _captured("U: " + request)
+        assert not _captured(investigation.lstrip())
+        assert not _captured("U: " + request + "\nA: Done." + investigation)
+        assert not _captured("U: " + request + "\nT: Bash cat src/retry.py && echo done > src/retry.py")
+
+
+def test_summary_must_not_promote_offers_old_plans_or_user_tasks_to_agent_work():
+    tree, pdir = _fixture()
+    mp = Path(pdir, "memory.md")
+    mp.write_text("# memory\n\n## Open work\n- [o2] 2026-12-01 · Agent: update src/retry.py.\n")
+    op = dict(op="add", type="open", owner="agent", text="update src/retry.py.", quote="update src/retry.py")
+    for body in (
+        "A: I can update src/retry.py if you want.",
+        "A: You still need to update src/retry.py.",
+        "A: I still need to update src/retry.py. Done.",
+        "U: I'll update src/retry.py myself.",
+    ):
+        entry = _entry(tree, pdir)
+        _append(entry, body)
+        evidence.link(entry, [op], str(mp), [], body)
+        assert "open" not in entry["handoff"], body
+
+    for body in ("A: I still need to update src/retry.py.", "U: Please update src/retry.py."):
+        entry = _entry(tree, pdir)
+        _append(entry, body)
+        evidence.link(entry, [op], str(mp), [], body)
+        assert entry["handoff"]["open"]["id"] == "o2"
+        entry["distilled"] = entry["conv_len"]
+        selected = ("chat", entry, dt.datetime.now(), entry["handoff"]["head"])
+        assert "Proposed next [o2]" in handoff._build(pdir, selected, [])["block"]
+    mp.unlink()
+    assert handoff._build(pdir, selected, []) is None

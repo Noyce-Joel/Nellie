@@ -20,7 +20,7 @@ OUT = {
 }
 
 
-def _story(name, codex=False, **opts):
+def _story(name, codex=False, prompt=USER, answer="I reproduced it.\nNext: " + STEP, investigate=False, **opts):
     home, repo = fresh_home("handoff-" + name)
     repo = os.path.realpath(repo)
     branch = Path(repo, ".git", "refs", "heads", "retry")
@@ -44,9 +44,9 @@ def _story(name, codex=False, **opts):
     e = dict(env(home=home, claude=str(model), **opts), NELLIE_CODEX_BIN=str(model))
     sid = "12345678-source-" + name
     stamp = dt.datetime.now(dt.timezone.utc).isoformat()
-    prompt = USER + " <private>do-not-print-me</private>"
-    result = "1 failed, 2 passed in 0.12s. TOOL-OUTPUT-LOCAL-ONLY"
-    answer = "I reproduced it.\nNext: " + STEP
+    prompt += " <private>do-not-print-me</private>"
+    command = "cat src/retry.py" if investigate else "pytest test_retry.py"
+    result = ("def retry():" if investigate else "1 failed, 2 passed in 0.12s.") + " TOOL-OUTPUT-LOCAL-ONLY"
     if codex:
         events = [
             ("session_meta", {"id": sid, "cwd": repo, "git": {"branch": "retry"}}),
@@ -57,7 +57,7 @@ def _story(name, codex=False, **opts):
                     "type": "function_call",
                     "name": "exec_command",
                     "call_id": "x",
-                    "arguments": json.dumps({"cmd": "pytest test_retry.py"}),
+                    "arguments": json.dumps({"cmd": command}),
                 },
             ),
             ("response_item", {"type": "function_call_output", "call_id": "x", "output": result}),
@@ -69,7 +69,7 @@ def _story(name, codex=False, **opts):
             ("user", prompt),
             (
                 "assistant",
-                [{"type": "tool_use", "id": "x", "name": "Bash", "input": {"command": "pytest test_retry.py"}}],
+                [{"type": "tool_use", "id": "x", "name": "Bash", "input": {"command": command}}],
             ),
             ("user", [{"type": "tool_result", "tool_use_id": "x", "content": result}]),
             ("assistant", answer),
@@ -78,6 +78,8 @@ def _story(name, codex=False, **opts):
             dict(timestamp=stamp, cwd=repo, gitBranch="retry", sessionId=sid, type=k, message={"content": v})
             for k, v in events
         ]
+    if answer is None:
+        rows.pop()
     path = os.path.join(T, sid + ".jsonl")
     Path(path).write_text("".join(json.dumps(r) + "\n" for r in rows))
     ev = dict(session_id=sid, transcript_path=path, cwd=repo, hook_event_name="SessionEnd")
@@ -179,3 +181,33 @@ def test_archive_only_mode_and_path_exclusion():
     assert "Archive only" in ctx and "Summary pending" not in ctx and os.path.basename(entry["archive"]) in ctx, ctx
     assert "Resume ·" not in nellie("why", e=dict(e, CLAUDE_PLUGIN_OPTION_EXCLUDE_PATHS=str(src.parent)), cwd=repo)
     assert ledger_rows(home) == 0
+
+
+def test_unlabelled_work_after_a_summary_and_an_interrupted_archive_only_request():
+    request = "Fix the webhook timeout in src/retry.py."
+    report = "I still need to patch src/retry.py and rerun test_retry."
+    answer = "I checked the handler. " * 40 + report
+    for codex in (False, True):
+        home, repo, e, entry, _, _ = _story(
+            "interrupted-" + str(codex),
+            codex=codex,
+            prompt=request,
+            answer=None if codex else answer,
+            investigate=True,
+            model="none" if codex else "haiku",
+        )
+        block = _start(repo, e, codex=not codex).split("\n\n")[0]
+        assert block.startswith("Resume ·") and len(block) <= 620, block
+        assert "TOOL-OUTPUT-LOCAL-ONLY" not in block and "do-not-print-me" not in block and STEP not in block
+        why = nellie("why", e=e, cwd=repo)
+        assert "do-not-print-me" not in why and os.path.basename(entry["archive"]) in why
+        excerpts = why[len(block) :]
+        if codex:
+            assert "Archive only" in block and request in block and "No final reply" in block, block
+            assert re.search(r"L\d+ U: Fix the webhook", excerpts) and re.search(r"L\d+ T: exec_command", excerpts)
+        else:
+            assert "open" not in entry["handoff"] and entry["distilled"] == entry["conv_len"]
+            assert report in block and re.search(r"L\d+ A: ", excerpts) and report in excerpts
+        assert "Dismissed" in nellie("why --dismiss", e=e, cwd=repo)
+        assert "Resume ·" not in _start(repo, e)
+        assert ledger_rows(home) == (0 if codex else 1)

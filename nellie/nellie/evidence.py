@@ -173,12 +173,27 @@ def anchor(row):
     return [row[0], fingerprint(row[2].encode())]
 
 
-def _supports(row, quote, note, excerpt):
+def step_sentence(role, text):
+    """An earlier plan may have been carried out. Keep the closing sentence only, including any conditions."""
+    sentence = re.split(r"(?<=[.!?])\s+|\n+", text.rstrip())[-1]
+    if re.search(r"(?i)\b(?:optional|maybe|if|unless|might|would|but|already|done|nothing|none)\b|\?", sentence):
+        return ""
+    if role == "A" and re.search(r"(?i)\b(?:you|your)\b|(?:^|: )(?:I|we) (?:can|could)\b", sentence):
+        return ""
+    if role == "U" and re.search(r"(?i)\bI(?:['’]ll| (?:will|can|(?:still )?need to))\b|\bmyself\b", sentence):
+        return ""
+    return sentence
+
+
+def _supports(row, quote, note, excerpt, step=False):
     """Reject unrelated quotes, invented numbers and evidence from a turn outside this model input."""
     if quote not in row[2] or row[1] + ": " + row[2].replace("\n", "\n  ") not in excerpt:
         return False
-    sentence = next((s for s in re.split(r"(?<=[.!?])\s+|\n", row[2]) if quote in s), "")
-    if not sentence or sentence.endswith("?"):
+    if step:
+        sentence = step_sentence(row[1], row[2])
+    else:
+        sentence = next((s for s in re.split(r"(?<=[.!?])\s+|\n", row[2]) if quote in s), "")
+    if quote not in sentence or sentence.endswith("?"):
         return False
     # Include the surrounding sentence. A quote cut just after "don't" must not assert permission.
     deny = r"(?i)\b(?:not|never|no|avoid|without|unless|forbid|skip)\b|n['’]t\b"
@@ -208,7 +223,7 @@ def link(entry, ops, memory_path, written, text):
         scope = source if kind == "decision" else source[-1:]  # an earlier plan may have been carried out
         want = memory.clip_words(op.get("text", ""), whole=True)
         roles = "U" if kind == "decision" else "UA"
-        row = next((r for r in reversed(scope) if r[1] in roles and _supports(r, q, want, text)), None)
+        row = next((r for r in reversed(scope) if r[1] in roles and _supports(r, q, want, text, kind == "open")), None)
         if not row:
             continue
         for path in [memory_path] if kind == "open" else written:
@@ -226,7 +241,7 @@ def link(entry, ops, memory_path, written, text):
                         "id": f["id"],
                         "hash": fingerprint(value.encode()),
                         "source": anchor(row),
-                        "at": row[2].index(q),
+                        "at": row[2].rindex(q) if kind == "open" else row[2].index(q),
                     }
                     break
             if kind in mark:
