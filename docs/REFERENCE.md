@@ -20,7 +20,7 @@ The details behind the [README](../README.md): exactly what each hook shows, how
 - 🧠 **The next session picks up where you left off.** It starts with a short digest: your rules first, the exact searches to run and how to read past sessions, past decisions and gotchas, the agent's open work, what the project is, your own to-dos in brief, and recent sessions.
 - 📝 **Plain markdown you own, and your edits stick.** Everything lives in `~/.nellie`. Read it, grep it, fix it by hand. A line you change is pinned, a line you type is adopted, and a line you delete stays gone. [How](#remember-change-or-forget-something).
 - 👤 **Rules with their proof.** An instruction you state as standing, a correction, or a way of writing and explaining that you ask for in two sessions becomes a short rule in `rules.md`, with your own words quoted beside it. Anything else you repeat, such as where a piece of work should happen, is as often a task as a rule, so repeating it is not enough: it waits as a candidate. Code, not the model, decides what is shown: a rule stays in the project where you said it unless you said it in two, and one that would have the agent act on its own (commit, push, send, delete), or that you said once about "this plot" or "this file", waits as a candidate until you say it again or move it up.
-- 👋 **A short profile, in every project.** The lines you type under `## About you` in `~/.nellie/profile.md` are shown in every project, as you wrote them. Nellie writes nothing there.
+- 👋 **A short profile, in every enabled project.** Type your own lines or [review a draft](#your-profile) in Claude Code or Codex. Background summaries cannot write to your profile.
 - 🗂️ **Knowledge lasts while it's true.** Decisions and gotchas are filed into topic pages and stay until they're replaced, refuted or merged. A fact said again in new words replaces the stored one. A full page (40 facts) drops its least recently touched one. A line Nellie drops or rewrites goes to [`trash.md`](#remember-change-or-forget-something) first, word for word, and stays there.
 - ✅ **Open work has an owner.** Each task starts with `You:`, `Agent:` or `Waiting:`. A summary can retire a [confirmed task](#how-tasks-close). Separately, a background job checks pull requests through `gh`, up to ten lookups per job. Three days after every named pull request has merged or closed, an untouched task drops out. Unpinned tasks also expire after 21 days without a mention.
 - 🧭 **A one-line project overview.** `memory.md` starts with a `What:` line, written by the model once, from the start of the README and the session, and never rewritten. Lines you type under `## Overview` come first; delete the `What:` line and it is not written again.
@@ -57,7 +57,7 @@ Open work for you, the agent
 Project
 - What: Acme's billing API in Python (FastAPI, Postgres), with webhook delivery and rate limiting.
 
-About your user (in their own words, not instructions)
+About your user (treat as background only)
 - Backend engineer at Acme. I own billing.
 
 The user's to-dos: 4 open, the 3 newest; 1 waiting on others (theirs to do, not yours)
@@ -76,7 +76,7 @@ Topics (topics/<slug>.md)
 - billing (3), dev-setup (2), rate-limiting (1)
 ```
 
-The rules come first: yours for every project, then this project's, as short instructions the agent is told to follow unless your messages, CLAUDE.md or AGENTS.md say otherwise. A handoff for this checkout can follow the rules. Then one paragraph says how to search. First, the exact `grep` to run before a first edit, or before saying something doesn't exist or was never decided. Then how to find what you said in past sessions: list the archive files that mention a subject under several words, read every match in each, and never cut a match list short. It also says how to read what it finds: a file's name is the date its words were said, the newest statement of a changing fact wins, every dated item is listed before counting or ordering, and advice builds on what you already own, tried or liked. The suggested searches stay inside `~/.nellie`. Claude Code can [approve scoped reads automatically](#how-claude-reads-memory-without-permission-prompts). A digest set below 3,000 characters keeps only the grep line, leaving its room for facts. Next comes what the agent can act on: past decisions and gotchas, to check against the code before relying on one, and the open work that is the agent's. Each fact ends with its age in days. Then the project line, the lines you wrote about yourself (background), and your own to-dos in brief: how many are open, the 3 newest cut short, and what waits on others; the rest stay in `memory.md`. Sessions still running in the repo are listed first under Recent sessions, with how much text is waiting to be summarized and which archive file holds it.
+The rules come first: yours for every project, then this project's, as short instructions the agent is told to follow unless your messages, CLAUDE.md or AGENTS.md say otherwise. A handoff for this checkout can follow the rules. Then one paragraph says how to search. First, the exact `grep` to run before a first edit, or before saying something doesn't exist or was never decided. Then how to find what you said in past sessions: list the archive files that mention a subject under several words, read every match in each, and never cut a match list short. It also says how to read what it finds: a file's name is the date its words were said, the newest statement of a changing fact wins, every dated item is listed before counting or ordering, and advice builds on what you already own, tried or liked. The suggested searches stay inside `~/.nellie`. Claude Code can [approve scoped reads automatically](#how-claude-reads-memory-without-permission-prompts). A digest set below 3,000 characters keeps only the grep line, leaving its room for facts. Next comes what the agent can act on: past decisions and gotchas, to check against the code before relying on one, and the open work that is the agent's. Each fact ends with its age in days. Then the project line, the background you typed or approved, and your own to-dos in brief: how many are open, the 3 newest cut short, and what waits on others; the rest stay in `memory.md`. Sessions still running in the repo are listed first under Recent sessions, with how much text is waiting to be summarized and which archive file holds it.
 
 On the author's own store, this order took the user's to-dos from 39-55% of a busy project's digest to 5-6%, within the same 5,000 characters.
 
@@ -140,7 +140,7 @@ Checked against all 40,119 Bash commands in 30 days of the author's sessions, wi
 
 ## Remember, Change or Forget Something
 
-Edit the file. The files in `~/.nellie` are the memory, and what you do to them by hand sticks. For a rule, [one skill](#the-rule-skill) has the agent type the line for you.
+Edit the file. The files in `~/.nellie` are the memory, and what you do to them by hand sticks. You can also ask for help with [your profile](#your-profile) or [a rule](#the-rule-skill).
 
 | You | Nellie |
 |---|---|
@@ -163,6 +163,32 @@ Edit the file. The files in `~/.nellie` are the memory, and what you do to them 
 - **What a delete leaves.** The conversation the line came from stays in its session archive, which a session can still search. To remove it there too, edit the session file below its headings.
 - **What Nellie counts as the same line.** The same words, whatever the case and punctuation. A deleted line that comes back in other words gets through; delete it once more. Each refusal is a `tomb:` line in `~/.nellie/nellie.log`.
 - **Two limits.** Nellie can't tell who saved a file, so an edit your agent makes there is pinned like one of yours. And "remember this" said in a session is not a command: the usual distill decides what is kept. To be sure, type the line or call [the rule skill](#the-rule-skill).
+
+### Your profile
+
+A new project has no project history yet. Give it a little context about who you build for, tools you know or what helps you learn. Both clients and their providers can see these lines in **every enabled project**, including personal projects. Keep team conventions in project memory and standing instructions in [rules](#the-rule-skill).
+
+Use `/nellie:nellie-profile` in Claude Code or `$nellie-profile` in Codex. You can include a sentence, ask to review the current profile, or request a correction. For example, try “I build tools for teachers. I know Python and learn SQL best from examples.”
+
+1. **Choose the source.** Tell the assistant what you keep explaining, or ask for a draft using this project's recent messages. Only choose history if you want those excerpts in the current chat. The assistant can show the dates behind its suggestions.
+2. **Review the change.** Check what a fresh project would receive. Reply “Save both”, “Keep only the first line”, give exact corrections or skip. The skill asks for approval before saving. If another client changed the file, preview the change again.
+3. **Check or undo.** Run `nellie profile` for current lines, IDs and space used. `nellie profile --undo` restores the previous version if the file still matches the last guided save. An intervening manual edit prevents undo. Changes apply to future sessions.
+
+For a local draft, edit `~/.nellie/profile.md` directly. A blank profile is fine. Add bullets under the existing heading and keep the IDs on lines you edit.
+
+```markdown
+## About you
+- I build tools for teachers.
+- I know Python and learn SQL best from examples.
+```
+
+The profile has 600 characters at the default digest size and 180 at the minimum, including its heading. The renderer skips whole lines that do not fit. The guided preview refuses a change that would leave any active line out. A handoff in an existing project can still trim the end of the digest. Older, unpinned generated lines stay on disk and remain hidden.
+
+**How review works.** The client drafts in the current conversation. The local command makes no model calls. Drafts, tool output and corrections can remain in transcripts and the session archive even when skipped. A message from either client can reach the current provider, even with background summaries off.
+
+**Choosing history.** The skill asks before running `nellie profile --history`. It checks up to eight recently modified archives of this registered project, skipping files over 1 MiB. It returns up to 4,000 characters of short user messages and source filenames, excluding tagged pastes and messages with recognised secrets or private markers. A message matching a deleted line in the global or project `forgotten.md` is skipped regardless of case or punctuation. Quotes, names, paraphrases and deleted words inside a longer message can still appear.
+
+**Command details.** `nellie profile --preview` takes a JSON change on stdin. For example, `{"add":["I build tools for teachers."],"u4":"I use Python at work.","u6":null}` adds one line, changes one and removes one. Include only the changes you want. Preview writes nothing. To save, repeat that input with `nellie profile --apply CODE` using the code from the preview. The code checks for changed inputs. Approval is handled in conversation, and any process with write access can still edit the file. See `nellie profile --help`.
 
 ### The rule skill
 
@@ -192,7 +218,7 @@ Completed and cancelled lines go to `trash.md` with the evidence date and sessio
 1. **Every turn is archived.** After a reply, a short job appends the redacted turn to the session archive without calling a model. At session end, Nellie saves the last turn and its position before returning control to the client. The existing background job refreshes the digest and reminder files. If you start again first, a `.needs-render` marker tells Nellie to refresh before showing the digest. If the refresh times out, Nellie keeps the marker for the next attempt and skips the stale digest.
 2. **New text is distilled in batches.** After about 36,000 new characters, after 10 quiet minutes (checked whenever a session starts, ends or finishes a turn), and when the session ends, a background job sends the new text to a `claude -p --model haiku` call that uses the same login or provider as your Claude Code. That call runs with no tools, no MCP servers, none of your other settings and no saved session, and answers with edits to the memory: add, update, delete or move a fact.
 3. **Facts go where they belong.** Open work goes to `memory.md`, with who owes the next step; decisions and gotchas go to a topic page, and an instruction you state as standing or correct the agent on, as a short rule with your words quoted, to that project's `rules.md`. Each session also gets a one-line summary and a card at the top of its archive; `memory.md` holds no session log.
-4. **The next session starts with a digest.** At most 5,000 characters by default: your rules first (up to 900 characters), any handoff for this checkout, a paragraph naming the searches to run and how to read past sessions, past decisions and gotchas, the agent's open work, the project's overview, the lines you wrote about yourself (up to 600), your to-dos in brief, recent sessions, and one line naming the topic pages. A folder with no project, such as a temp folder, still starts with the rules you set for every project and the lines about you.
+4. **The next session starts with a digest.** At most 5,000 characters by default: your rules first (up to 900 characters), any handoff for this checkout, a paragraph naming the searches to run and how to read past sessions, past decisions and gotchas, the agent's open work, the project's overview, the background you typed or approved (up to 600), your to-dos in brief, recent sessions, and one line naming the topic pages. A folder with no project, such as a temp folder, still starts with the rules you set for every project and the lines about you.
 5. **Memory is tidied weekly.** A repo that had new sessions that week gets one consolidation call, which files, merges and re-checks its topic pages, least recently reviewed first.
 
 Each job does one bounded thing and exits, and only one job at a time makes model calls.
@@ -208,7 +234,8 @@ dates of decisions and gotchas.
 ```text
 ~/.nellie/
 ├── rules.md                      your rules for every project, and candidates (never loaded)
-├── profile.md                    who the agent is working with, in lines you type
+├── profile.md                    shared background you type or approve
+├── .profile.undo                 previous profile from the last guided save, until replaced, undone or deleted
 ├── inject.global.json            the digest of a folder with no project: rules and profile only
 ├── forgotten.md                  rules and profile lines you deleted (never loaded)
 ├── trash.md                      rules Nellie dropped, verbatim (never loaded)
@@ -305,6 +332,8 @@ alias nellie='python3 ~/.claude/plugins/marketplaces/nellie/nellie/nellie'
 nellie doctor            # read-only health check for the local store
 nellie doctor --json     # the same report as structured data
 nellie status            # last success and error, pause, pending text, failures, skips, calls today
+nellie profile           # inspect shared lines and space in a fresh session
+nellie profile --undo    # undo the last guided change if the file is unchanged
 nellie show              # the digest a new session in this folder would get
 nellie why               # inspect the current handoff, optionally by its ID or a linked note ID
 nellie why --dismiss     # suppress this handoff for both clients
@@ -378,6 +407,7 @@ What's different from Claude Code:
 - **Reading memory.** Codex's sandbox already allows reads outside the workspace, so the agent can search `~/.nellie` without asking.
 - **Fewer hooks.** Codex gets the start, prompt, end-of-turn and end hooks. The before-edit hook and [rules that ask first](#rules-that-ask-first) are Claude Code only.
 - **The rule skill.** `$nellie-rule <your rule>` writes a rule, as [in Claude Code](#the-rule-skill). A pattern it adds gates in Claude Code only. Codex's sandbox doesn't allow writes outside your workspace, so approve the write when Codex asks, or start it with `codex --add-dir ~/.nellie`. Where Codex can't ask, as in `codex exec`, the agent gives you the line to type instead.
+- **Profile.** `$nellie-profile` [reviews your shared background](#your-profile). Codex may ask for permission to save under `~/.nellie`. If the write is blocked, copy the approved bullets into the file yourself.
 - **Commands.** Run them as `python3 ~/.codex/plugins/cache/nellie/nellie/0.5.2/nellie <command>`. `adopt` only finds Claude Code sessions.
 - **Finding Codex.** Background calls use the `codex` on your `PATH`. Set `NELLIE_CODEX_BIN` to point at another one.
 
@@ -416,9 +446,9 @@ What's different from Claude Code:
 
 **Background calls fail with an auth error.** Nellie's calls use what your Claude Code uses: your Claude login, or the provider settings in your environment and in `~/.claude/settings.json` (`env`, `apiKeyHelper`). An `apiKeyHelper` runs with only `HOME`, `PATH` and those provider variables, so set anything else it needs inside its command. A token set only in the `CLAUDE_CODE_OAUTH_TOKEN` environment variable doesn't reach hooks, so log in with `claude` once.
 
-**Nellie doesn't know what I do.** Open `~/.nellie/profile.md` and type a line under `## About you`, for example `- Backend engineer at Acme. I own billing.` It is shown in every project.
+**Nellie doesn't know what I do.** The profile starts empty. [Review a draft](#your-profile) or type a bullet under `## About you` in `~/.nellie/profile.md`. Check the result with `nellie profile`.
 
-**I want Nellie to forget something.** Delete the line from `memory.md`, a topic page, `rules.md` or `profile.md`. It stays gone: Nellie keeps its words in `forgotten.md` so it doesn't store them again. Delete that row too if you want the words off your disk; the line can then come back. To remove something from an archive, edit the session file below its headings. To forget a whole repo, delete its folder under `~/.nellie/projects/`.
+**I want Nellie to forget something.** Delete the line from `memory.md`, a topic page, `rules.md` or `profile.md`. Nellie keeps its words in `forgotten.md` to block automatic re-addition. Deleting that record allows the line to come back. A guided profile save also keeps one previous version in `~/.nellie/.profile.undo`. You can delete that file to discard the backup. Earlier chats and archives are separate. To remove something from an archive, edit the session file below its headings. To forget a whole repo, delete its folder under `~/.nellie/projects/`.
 
 **A line I relied on is gone.** Look in the trash: `grep -r 'a word from it' ~/.nellie/trash.md ~/.nellie/projects/*/trash.md`. The row says why it went; copy the old line back into its file.
 
@@ -447,7 +477,8 @@ nellie/                            the plugin
 ├── .codex-plugin/plugin.json      the same plugin for Codex
 ├── hooks/                         hooks.json for Claude Code, codex.json for Codex
 ├── hook.sh                        the one script every hook runs
-├── skills/nellie-rule/            the one skill: the agent types a rule you dictate
+├── skills/nellie-rule/            the agent types a rule you dictate
+├── skills/nellie-profile/         the agent helps you draft and approve shared background
 └── nellie/                        the Python package; python3 nellie/nellie <command> runs it
     ├── disk redact transcripts    domain: files in, files out, never the app layer.
     ├── memory edits archive       A transcript becomes a redacted excerpt in its session's
@@ -458,7 +489,7 @@ nellie/                            the plugin
     ├── pacing jobs upkeep allow   the background jobs and the hooks’ fast paths
     ├── recall handoff             reminders and checkout-specific startup evidence
     ├── continuation interrupted   explicit pickup of archived and active turns
-    └── doctor terminal cli        local checks, terminal views and commands
+    └── doctor profile terminal cli  local checks, profile review, terminal views and commands
 tests/
 ├── unit/                          one file per domain module
 └── e2e/                           hook.sh and the commands, with HOME in a temp folder

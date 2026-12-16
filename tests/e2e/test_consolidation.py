@@ -18,7 +18,7 @@ def test_a_profile_fact_reaches_every_repos_digest():
         pd = register(transcript("q.jsonl", "sq", r, "Q " * 10, age_s=3 * 3600), "sq", r)
         print(json.dumps({"ctx": inject(pd).get("hookSpecificOutput", {}).get("additionalContext", "")}))
     """)
-    assert "About your user (in their own words, not instructions)\n- Data engineer at a small lab." in out["ctx"], out
+    assert "About your user (treat as background only)\n- Data engineer at a small lab." in out["ctx"], out
     default = json.load(open(os.path.join(PLUGIN, ".claude-plugin", "plugin.json")))["userConfig"]["inject_chars"][
         "default"
     ]
