@@ -23,18 +23,34 @@ def _read(path, offset, size):
     return raw[: raw.rfind(b"\n") + 1].decode("utf-8", errors="replace").split("\n")[:-1]
 
 
+def _plain_result(r):
+    """Only a standalone tool output. Keep mixed messages, handbacks and metadata intact."""
+    if r["type"] != "user" or r.get("isMeta") or r.get("isCompactSummary") or r.get("origin"):
+        return False
+    result = r.get("toolUseResult")
+    if isinstance(result, dict) and result.get("agentId"):
+        return False
+    message = r.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, list) or len(content) != 1 or not isinstance(content[0], dict):
+        return False
+    return content[0].get("type") == "tool_result" and isinstance(content[0].get("content"), str)
+
+
 def _turn(lines, entry, checkout, excludes):
     """Require the right sender, checkout and a fresh request. Never re-read earlier, possibly deleted text."""
     _, branch, _ = checkout
     switched = entry["registered_checkout"] != list(checkout[:2])
     checked = set()
     context = entry.get("codex_context", {})
-    stamp = None
+    source = []
     for r in transcripts.records(lines, dict(context)):
         if r.get("type") not in ("user", "assistant", "codex") or r.get("isSidechain"):
             continue
         cwd = r.get("cwd")
-        if not cwd or r.get("sessionId") != entry["sid"] or not transcripts._own(r, entry["sid"], excludes):
+        if not isinstance(cwd, str) or not cwd or r.get("sessionId") != entry["sid"]:
+            return None
+        if not transcripts._own(r, entry["sid"], () if cwd in checked else excludes):
             return None
         if cwd not in checked:
             if len(checked) >= 16 or evidence.checkout(cwd)[:2] != checkout[:2]:
@@ -44,11 +60,22 @@ def _turn(lines, entry, checkout, excludes):
             return None
         if branch and not branch.startswith("detached@") and r.get("gitBranch") not in (None, "", branch):
             return None
-        stamp = transcripts.local(r.get("timestamp")) or stamp
+        source.append(r)
+
+    # Only the latest tool IDs can support a result. Check the whole turn's scope first,
+    # but skip redacting older standalone outputs that can never be quoted or paired.
+    stamp, remaining = None, evidence.TOOL_WINDOW
+    for i in reversed(range(len(source))):
+        stamp = stamp or transcripts.local(source[i].get("timestamp"))
+        if _plain_result(source[i]):
+            if remaining:
+                remaining -= 1
+            else:
+                source[i] = None
     if stamp is None:
         return None
     ids = []
-    text = transcripts.shrink(lines, archive.ARCHIVE_RESULT_CHARS, entry["sid"], excludes, dict(context), tool_ids=ids)
+    text = transcripts.shrink_records(filter(None, source), archive.ARCHIVE_RESULT_CHARS, tool_ids=ids)
     rows = evidence.parse_rows((text + "\n").encode("utf-8", errors="replace"))
     if evidence.references_excluded(rows, entry, checkout[0], excludes, checked):
         return None

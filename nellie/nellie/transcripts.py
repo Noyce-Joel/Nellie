@@ -258,8 +258,13 @@ def shrink(lines, results=0, sid=None, excludes=(), context=None, days=None, *, 
     records that aren't this session's own (_own). results > 0 also keeps
     each successful tool result as 'R:', cut to that many chars (the archive's copy). A record that can't be read is
     skipped, so one bad line never stalls a session. Optionally record each change of day at its output offset."""
+    return shrink_records(records(lines, context), results, sid, excludes, days, tool_ids=tool_ids)
+
+
+def shrink_records(source, results, sid=None, excludes=(), days=None, *, tool_ids=None):
+    """Use the same redaction and entry boundaries for capture and already decoded live records."""
     out, offset = [], 0
-    for r in records(lines, context):
+    for r in source:
         if r.get("type") not in ("user", "assistant") or r.get("isSidechain") or r.get("isCompactSummary"):
             continue
         if not _own(r, sid, excludes):

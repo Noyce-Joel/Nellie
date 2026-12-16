@@ -135,7 +135,7 @@ def _build(pdir, selected, excludes, live=None):
             return None
         at, reference = live.at, "Live progress · " + reference
         rows += live.rows
-        tools = (tools + live.tools)[-24:]
+        tools = (tools + live.tools)[-evidence.TOOL_WINDOW :]
     return excerpt(
         rows,
         entry.get("client", "claude"),

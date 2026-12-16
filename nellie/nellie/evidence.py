@@ -14,6 +14,7 @@ from nellie import archive, disk, memory, redact, transcripts
 
 TAIL = 48 << 10
 WINDOW = 7 * 86400
+TOOL_WINDOW = 24
 MAX_FILES = 4
 PATH = re.compile(r"(?<![\w./~-])/?(?:[\w.-]+/){0,16}[\w-]+(?:\.[\w-]+)+(?![\w/-]|\.[\w.])")
 # Exclusion checks also cover hidden and extensionless files, which aren't candidates for change stamps.
@@ -82,7 +83,7 @@ def fingerprint(data):
 
 def tool_keys(ids):
     """Only opaque correlation keys. Never persist a raw host call ID."""
-    return [fingerprint(i.encode()) if isinstance(i, str) and i else "" for i in ids[-24:]]
+    return [fingerprint(i.encode()) if isinstance(i, str) and i else "" for i in ids[-TOOL_WINDOW:]]
 
 
 def can_switch(registered, tree, branch, client):
@@ -125,7 +126,7 @@ def checkpoint(entry, text, meta, excludes):
         if previous:
             raw = previous + raw
             pairs = older.get("tools", [])
-    pairs = (pairs + tool_keys(meta.get("tool_ids", [])))[-24:]
+    pairs = (pairs + tool_keys(meta.get("tool_ids", [])))[-TOOL_WINDOW:]
     if len(raw) > TAIL:
         # Discard a partial first line. Even an indented continuation could otherwise look like a speaker.
         raw = raw[-TAIL:].partition(b"\n")[2]

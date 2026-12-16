@@ -7,7 +7,7 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
-from nellie import archive, continuation, evidence, interrupted
+from nellie import archive, continuation, evidence, interrupted, transcripts
 
 
 def _cases():
@@ -99,6 +99,38 @@ def test_unread_text_only_and_aggregate_budget():
                 pass
             else:
                 raise AssertionError("unread bytes across both paths exceed the limit")
+
+
+def test_long_turn_checks_every_sender_but_only_renders_recent_results():
+    temp, add, latest, _ = _cases()
+    with temp:
+        path, _ = add("request", text="Verify the retry fix.")
+        request = json.loads(path.read_text())
+
+        def result(i, **kw):
+            block = dict(type="tool_result", tool_use_id=str(i), content=f"unused output {i}")
+            return dict(request, message=dict(content=[block]), **kw)
+
+        records = [request, result(0, origin=dict(handback=True, handbackReportText="Worker finished."))]
+        records.extend(result(i) for i in range(100))
+        call = dict(type="tool_use", name="Bash", input=dict(command="pytest -q"), id="check")
+        records.append(dict(request, type="assistant", message=dict(content=[call])))
+        output = dict(type="tool_result", tool_use_id="check", content="7 passed <private>hidden</private>")
+        records.append(dict(request, message=dict(content=[output])))
+        # Metadata without an emitted result must not evict a real result.
+        records.extend(result(i, isMeta=True, timestamp=None) for i in range(100))
+        path.write_text("".join(json.dumps(r) + "\n" for r in records))
+        turn = latest()
+        assert len([r for r in turn.rows if r[1] == "R"]) == evidence.TOOL_WINDOW
+        assert turn.rows[0][2] == "Verify the retry fix." and "hidden" not in str(turn.rows)
+        assert turn.rows[1][1:] == ["S", "Worker finished."]
+        assert evidence.checks(turn.rows, turn.tools)[0][-1] == "7 passed"
+        ids = []
+        archive_text = transcripts.shrink(path.read_text().splitlines(), archive.ARCHIVE_RESULT_CHARS, tool_ids=ids)
+        assert archive_text.count("R: ") == 101 and turn.tools == evidence.tool_keys(ids)
+        records[2]["sessionId"] = "foreign"
+        path.write_text("".join(json.dumps(r) + "\n" for r in records))
+        assert latest() is None
 
 
 def test_private_paths_may_be_hidden_extensionless_or_relative_to_the_active_subdirectory():
