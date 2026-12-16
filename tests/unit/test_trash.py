@@ -1,4 +1,4 @@
-"""trash.md: no path that drops or rewrites a stored line loses its text; none of them reads it back."""
+"""trash.md: preserve old wording locally and keep it out of digests and model input."""
 
 import json
 import os
@@ -38,7 +38,7 @@ def lost(before, after, rows):
     return [line for t, line in before.items() if t not in after and line not in binned]
 
 
-def setup(d):
+def _project(d):
     e = captured_entry(
         d, [rec("user", "the auth work and the deploy " * 30, ts="2026-11-10T10:00:00Z")], "abcd1234-0000"
     )
@@ -66,7 +66,7 @@ def test_every_distill_removal_lands_in_the_trash_and_a_pin_holds():
     text vanishes without a trash row, each row names why and the line that replaced it, and the old line is
     verbatim, so restoring is a copy back. A model op never moves a pinned line."""
     d = tempfile.mkdtemp()
-    e, mp = setup(d)
+    e, mp = _project(d)
     before = lines(d)
     ops = [
         {"op": "delete", "id": "d105"},
@@ -114,7 +114,7 @@ def test_every_distill_removal_lands_in_the_trash_and_a_pin_holds():
 
 def test_consolidation_closing_and_a_rules_delete_bin_their_lines():
     d = tempfile.mkdtemp()
-    e, mp = setup(d)
+    e, mp = _project(d)
     prep = distill.prepare({"distilled": 0}, mp, "~/r", {})
     assert prep["pending"][0] == "<consolidate/>"
     distill.commit(
@@ -148,7 +148,7 @@ def test_consolidation_closing_and_a_rules_delete_bin_their_lines():
 
 def test_the_trash_is_never_shown_or_sent():
     d = tempfile.mkdtemp()
-    e, mp = setup(d)
+    e, mp = _project(d)
     distill_answer(e, mp, [{"op": "delete", "id": "d105"}, {"op": "delete", "id": "g300"}])
     assert trash(d)
     out = digest.render(memory.parse(open(mp).read()), mp, 5000)
