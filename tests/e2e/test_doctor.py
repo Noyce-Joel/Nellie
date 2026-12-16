@@ -266,3 +266,84 @@ def test_one_missing_reminder_index_is_different_from_no_cache_yet():
     assert report(home)["caches"]["missing"] == 0
     write(p / "recall.tsv", "")
     assert report(home, 1)["caches"]["missing"] == 1
+
+
+def test_retention_can_leave_a_finished_session_registered_without_its_file():
+    home, m, _, state, e = store("retained", ended=True)
+    old = time.time() - 3 * 86400
+    os.utime(next(iter(state["sessions"])), (old, old))
+    write(m / "options.json", {"archive_days": 1})
+    e["distilled"] = e["conv_len"]
+    write(m / "state.v2.json", state)
+    Path(e["archive"]).unlink()
+    assert report(home)["archives"]["missing"] == 1
+    assert "retention" in run(home).lower()
+    e["distilled"] = 0  # unlike ordinary retention, these turns were never summarised
+    write(m / "state.v2.json", state)
+    assert report(home, 1)["archives"]["missing"] == 1
+
+
+def test_saved_facts_need_caches_even_after_the_last_session_rolls_off():
+    home, m, p, state, e = store("facts")
+    write(m / "paths.tsv", f"{e['root']}\t{p.name}\n")
+    write(p / "memory.md", "## Open work\n- [o1] 2026-11-01 · Agent: PRIVATE\n")
+    write(p / "recall.tsv", "")
+    write(p / "recall.json", {"terms": {}, "facts": []})
+    assert report(home, 1)["caches"]["missing"] == 1
+    for path in [*state["sessions"], e["archive"], p / "recall.tsv", p / "recall.json"]:
+        Path(path).unlink()
+    state["sessions"].clear()
+    write(m / "state.v2.json", state)
+    assert report(home, 1)["caches"]["missing"] == 3
+    write(m / "options.json", {"exclude_paths": e["root"]})
+    assert report(home)["caches"]["missing"] == 0
+
+
+def test_capture_failures_with_zero_saved_characters_are_visible():
+    home, m, p, state, e = store("failed-capture")
+    Path(e["archive"]).unlink()
+    (p / "sessions").rmdir()
+    write(p / "sessions", "PRIVATE-blocking-file")
+    e.update(archive=None, conv_len=0)
+    write(m / "state.v2.json", state)
+    assert "capture" in run(home, code=1).lower()
+    (p / "sessions").unlink()
+    write(p / "inject.json", {"systemMessage": "nellie: turns aren't saved (OSError: PRIVATE). Run nellie status."})
+    assert "capture" in run(home, code=1).lower()
+
+
+def test_legacy_root_entry_is_skipped_only_for_the_filesystem_root():
+    home, m, _, state, e = store("root")
+    state["sessions"]["/PRIVATE-transcript"] = dict(e, key="", root="/", start="/")
+    write(m / "state.v2.json", state)
+    assert report(home)["sessions"] == 1
+    state["sessions"]["/PRIVATE-transcript"]["root"] = "/PRIVATE-other"
+    write(m / "state.v2.json", state)
+    assert report(home, 1)["state"] == "invalid"
+
+
+def test_session_start_checkout_proves_a_hook_ran_before_any_turn():
+    home, m, _, state, e = store("registered")
+    e.update(archive=None, conv_len=0, registered_checkout=[e["root"], "PRIVATE-branch"])
+    write(m / "state.v2.json", state)
+    assert report(home)["hooks"]["claude"] == "observed"
+
+
+def test_older_than_the_plugin_alone_refreshes_automatically():
+    home, _, p, _, _ = store("new-plugin")
+    write(p / "inject.json", {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "PRIVATE"}})
+    write(p / "recall.json", {"terms": {}, "facts": []})
+    write(p / "recall.tsv", "")
+    for path in ("inject.json", "recall.json", "recall.tsv"):
+        os.utime(p / path, (1, 1))
+    assert report(home)["caches"]["refresh_on_start"] == 3
+    assert "next session" in run(home).lower()
+
+
+def test_unsafe_configuration_files_are_not_read():
+    home, m, _, _, _ = store("config")
+    for path in [home / ".claude/settings.json", m / "options.json", m / "paths.tsv"]:
+        path.parent.mkdir(exist_ok=True)
+        os.mkfifo(path)
+        assert "settings" in run(home, code=1).lower()
+        path.unlink()

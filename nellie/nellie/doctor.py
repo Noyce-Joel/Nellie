@@ -8,16 +8,20 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
-from nellie import archive, config, digest, disk, evidence, pacing, projects, recall, schedule, transcripts
+from nellie import archive, config, digest, disk, evidence, memory, pacing, projects, recall, schedule, transcripts
+
+
+def _key(key):
+    return isinstance(key, str) and key not in ("", ".", "..") and "/" not in key and "\0" not in key
 
 
 def _session(e):
     """Validate the fields we depend on before doing arithmetic or constructing paths from state."""
     key = e["key"]
+    if key == "":  # Older clients gave / an empty key. No project folder can be resolved safely.
+        return (e.get("root") or e.get("start") or e.get("cwd")) == "/"
     return (
-        isinstance(key, str)
-        and key not in ("", ".", "..")
-        and "/" not in key
+        _key(key)
         and all(
             isinstance(e.get(k), (str, type(None))) and "\0" not in (e.get(k) or "")
             for k in ("key", "root", "cwd", "start", "last_cwd", "archive")
@@ -74,14 +78,22 @@ def _visible(state):
     def blocked(key):
         return projects.blocked(key, state=state)
 
+    sessions, registered = {}, set()
     for path, e in state["sessions"].items():
-        if blocked(e["key"]) or ignored(projects.root_of(e), e.get("start")):
+        registered.add(e["key"])
+        if not e["key"] or blocked(e["key"]) or ignored(projects.root_of(e), e.get("start")):
             continue
         if excluded and any(
             transcripts.under(os.path.realpath(p), excluded) for p in (e.get("start"), e.get("last_cwd")) if p
         ):
             continue
-        yield path, e
+        sessions[path] = e
+    # A project may outlive every transcript. Don't reintroduce sessions filtered out above.
+    keys = {e["key"] for e in sessions.values()}
+    for root, key in projects.rows():
+        if _key(key) and key not in registered and os.path.isabs(root) and not blocked(key) and not ignored(root):
+            keys.add(key)
+    return sessions, keys
 
 
 def _summaries(state, sessions, issues, now):
@@ -156,7 +168,7 @@ def _checkpoint(e, handoff, now):
 
 
 def _archives(sessions, issues, now):
-    counts = dict(checked=0, missing=0, invalid=0, collisions=0)
+    counts = dict(checked=0, missing=0, possibly_expired=0, invalid=0, collisions=0)
     handoff = dict(enabled=config.opt("handoff", "on") != "off", checkpoints=0, invalid=0)
     seen = set()
 
@@ -167,7 +179,7 @@ def _archives(sessions, issues, now):
             return base
         return None
 
-    for e in sessions.values():
+    for transcript, e in sessions.items():
         if not e.get("archive"):
             counts["missing"] += bool(e["conv_len"] or e.get("handoff"))
             continue
@@ -196,10 +208,13 @@ def _archives(sessions, issues, now):
             _checkpoint(e, handoff, now)
         except FileNotFoundError:
             counts["missing"] += 1
+            # Retention can remove a completed archive before its host transcript and registration disappear.
+            if e["conv_len"] == e["distilled"] and schedule.finality(transcript, e, now)[1]:
+                counts["possibly_expired"] += 1
         except (OSError, ValueError):
             counts["invalid"] += 1
-    if counts["missing"]:
-        issues.append("Registered archives are missing. Check retention or a backup if you still need them.")
+    if counts["missing"] > counts["possibly_expired"]:
+        issues.append("A live or pending archive is missing. Check retention or a backup before starting a session.")
     if counts["invalid"] or counts["collisions"]:
         issues.append("Check archive locations, headers and ownership against a backup before running more jobs.")
     if handoff["invalid"]:
@@ -207,7 +222,7 @@ def _archives(sessions, issues, now):
     return counts, handoff
 
 
-def _valid_cache(path):
+def _valid_cache(path, counts):
     if path.name == "recall.tsv":
         for line in disk.read(path).splitlines():
             suffix, fid, text = line.split("\t")
@@ -226,47 +241,75 @@ def _valid_cache(path):
                 for post in terms.values()
             )
         )
+    message = obj.get("systemMessage", "")
+    if not isinstance(message, str):
+        return False
+    if message.startswith("nellie: turns aren't saved ("):
+        counts["capture_failed"] = True
     if "hookSpecificOutput" not in obj:
-        return isinstance(obj.get("systemMessage"), str)  # startup can have just a warning
+        return bool(message)  # startup can have just a warning
     out = obj["hookSpecificOutput"]
     return out["hookEventName"] == "SessionStart" and isinstance(out["additionalContext"], str)
 
 
-def _caches(sessions, issues):
-    counts = dict(checked=0, stale=0, invalid=0, missing=0, refresh_pending=0)
+def _caches(keys, issues):
+    counts = dict(checked=0, stale=0, invalid=0, missing=0, refresh_pending=0, refresh_on_start=0, capture_failed=False)
 
-    def check(path, newest):
+    def check(path, newest, template, required=False):
         if not os.path.lexists(path):
-            return  # a project may have nothing to inject yet
+            counts["missing"] += bool(required)
+            return
         counts["checked"] += 1
         try:
-            if path.is_symlink() or not path.is_file() or not _valid_cache(path):
+            if path.is_symlink() or not path.is_file() or not _valid_cache(path, counts):
                 counts["invalid"] += 1
-            elif path.stat().st_mtime_ns < newest:
+            elif (stamp := path.stat().st_mtime_ns) < newest:
                 counts["stale"] += 1
+            elif stamp < template:  # hook.sh refreshes an older template on startup
+                counts["refresh_on_start"] += 1
         except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError):
             counts["invalid"] += 1
 
     def newest(*paths):
         return max((disk.stat(p) or (0, 0))[0] for p in paths)
 
-    shared = newest(config.RULES, config.USER, digest.__file__, recall.__file__)
-    check(Path(config.GLOBAL), shared)
-    for key in {e["key"] for e in sessions.values()}:
+    def facts(path):
+        return not path.is_symlink() and path.is_file() and bool(memory.parse(disk.read(path))["facts"])
+
+    shared = newest(config.RULES, config.USER)
+    reminders = newest(recall.__file__)
+    startup = max(reminders, newest(digest.__file__))
+    check(Path(config.GLOBAL), shared, startup)
+    for key in keys:
         p = Path(config.M, "projects", key)
-        if p.is_symlink() or p.parent.is_symlink():
+        if p.parent.is_symlink() or p.is_symlink() or (p / "topics").is_symlink():
             counts["invalid"] += 1
             continue
-        counts["refresh_pending"] += (p / ".needs-render").exists()
-        # The two reminder indexes are built together, even if empty. No digest is required for an empty project.
-        if (p / "recall.json").exists() != (p / "recall.tsv").exists():
-            counts["missing"] += 1
-        notes = newest(p / "memory.md", p / "topics", *(p / "topics").glob("*.md"), recall.__file__)
-        check(p / "inject.json", max(shared, notes, newest(p / "rules.md")))
-        check(p / "recall.json", notes)
-        check(p / "recall.tsv", notes)
-    if counts["invalid"] or counts["stale"] or counts["missing"]:
+        folder = p / "sessions"
+        if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+            counts["capture_failed"] = True
+        pending = (p / ".needs-render").exists()
+        counts["refresh_pending"] += pending
+        inject, prompt, edit = p / "inject.json", p / "recall.json", p / "recall.tsv"
+        md = p / "memory.md"
+        topics = [f for f in (p / "topics").glob("*.md") if f.stem not in recall.NEVER]
+        notes = newest(md, p / "topics", *topics)
+
+        # No digest is required for an empty project. Read notes only if files are missing, never to rebuild them.
+        missing = not pending and not all(f.exists() for f in (inject, prompt, edit))
+        active = missing and facts(md)
+        indexes = missing and (active or prompt.exists() or edit.exists() or any(map(facts, topics)))
+        check(inject, max(shared, notes, newest(p / "rules.md")), startup, active)
+        check(prompt, notes, reminders, indexes)
+        check(edit, notes, reminders, indexes)
+    if counts["capture_failed"]:
+        issues.append("Capture failed. Check that sessions is a writable directory in each project store.")
+    if counts["invalid"] or counts["missing"]:
         issues.append("Startup or reminder files need rebuilding. Run nellie show --render in the affected repo.")
+    if counts["stale"]:
+        issues.append(
+            "Saved notes are newer than caches. Start another session or run nellie show --render in the repo."
+        )
     return counts
 
 
@@ -275,7 +318,12 @@ def diagnose():
     health, state = _load(issues)
     hooks = {"claude": "unknown", "codex": "unknown"}
     result = dict(state=health, hooks=hooks, issues=issues)
-    if config.disabled():
+    settings = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude", "settings.json")
+    if any(
+        os.path.lexists(p) and not os.path.isfile(p) for p in (settings, Path(config.M, "options.json"), config.PATHS)
+    ):
+        issues.append("Check settings.json, options.json and paths.tsv. An existing path is not a regular file.")
+    elif config.disabled():
         issues.append("Nellie is disabled in Claude settings. Enable it there to resume capture.")
         hooks.update(claude="disabled", codex="disabled")
     elif state:
@@ -284,10 +332,10 @@ def diagnose():
                 not os.path.isfile(config.STATUS) or not isinstance(disk.load(config.STATUS, None), dict)
             ):
                 issues.append("Cannot read status.json as a record. Check access and file contents locally.")
-            sessions = dict(_visible(state))
+            sessions, keys = _visible(state)
             for e in sessions.values():
-                # adopt can register and capture text too. End, compaction and checkpoints are hook events.
-                if e.get("ended") or e.get("compacted") or e.get("handoff"):
+                # adopt can register and capture text too. Only count evidence of a hook event.
+                if e.get("ended") or e.get("compacted") or e.get("handoff") or e.get("registered_checkout"):
                     hooks[e.get("client") or "claude"] = "observed"
             archives, handoff = _archives(sessions, issues, now)
             result.update(
@@ -296,11 +344,12 @@ def diagnose():
                 summaries=_summaries(state, sessions, issues, now),
                 archives=archives,
                 handoff=handoff,
-                caches=_caches(sessions, issues),
+                caches=_caches(keys, issues),
             )
         except (ValueError, TypeError, OverflowError, OSError):
             issues.append("Could not inspect the store. Check settings, file permissions and state.v2.json.")
-    result["verdict"] = "attention" if issues else "ok" if result.get("sessions") else "empty"
+    populated = result.get("sessions") or result.get("caches", {}).get("checked")
+    result["verdict"] = "attention" if issues else "ok" if populated else "empty"
     return result
 
 
@@ -317,8 +366,9 @@ def _print(result):
     elif "sessions" in result:
         s, a, h, c = (result[k] for k in ("summaries", "archives", "handoff", "caches"))
         print(
-            f"Archives · {a['checked']} checked across {result['sessions']} sessions ({result['ended']} ended)"
+            f"Sessions · {result['sessions']} total, {result['ended']} ended · Archives · {a['checked']} checked"
             + details(a, "missing", "invalid", "collisions")
+            + (f" ({a['possibly_expired']} may be from retention)" if a["possibly_expired"] else "")
         )
         if s["enabled"]:
             calls = s["calls_today"] if s["calls_today"] is not None else "?"
@@ -337,6 +387,7 @@ def _print(result):
         print(
             f"Startup and reminders · {c['checked']} files checked"
             + details(c, "stale", "missing", "invalid", "refresh_pending")
+            + (f", {c['refresh_on_start']} due for refresh next session" if c["refresh_on_start"] else "")
         )
     for issue in result["issues"]:
         print(f"- {issue}")
