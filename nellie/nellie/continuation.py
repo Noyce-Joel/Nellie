@@ -105,10 +105,10 @@ def excerpt(rows, client, at, reference, *, files=(), tools=(), change="", activ
     return "\n".join([*lines, *tail])
 
 
-def _build(pdir, selected, excludes):
+def _build(pdir, selected, excludes, live=None):
     from nellie import evidence, handoff
 
-    _, entry, at, head = selected
+    path, entry, at, head = selected
     mark = entry["handoff"]
     rows = evidence.rows(entry, excludes)
     if not rows:
@@ -124,13 +124,25 @@ def _build(pdir, selected, excludes):
         if handoff._flagged(out.get("hookSpecificOutput", {}).get("additionalContext", ""), dict(entry=entry)):
             return None
     change = handoff._change(mark, head, excludes)
+    reference = "sessions/" + os.path.basename(entry["archive"])
+    tools = mark.get("tools", [])
+    if live:
+        if (
+            path != live.path
+            or entry.get("client", "claude") != live.client
+            or not any(map(evidence.user_request, rows))
+        ):
+            return None
+        at, reference = live.at, "Live progress · " + reference
+        rows += live.rows
+        tools = (tools + live.tools)[-24:]
     return excerpt(
         rows,
         entry.get("client", "claude"),
         at,
-        "sessions/" + os.path.basename(entry["archive"]),
+        reference,
         files=mark["files"],
-        tools=mark.get("tools", ()),
+        tools=tools,
         change=change if change.startswith("Since capture") else "",
         active=not entry["ended"],
     )
@@ -158,11 +170,16 @@ def context(key, event, source):
     now = time.time()
     live = interrupted.latest(state, key, checkout, event, source, projects.excluded(), now)
     if live:
-        at, client, rows, tools = live
         # Compare against the newest archive even when dismissed, missing or tied.
         best, _ = handoff._latest(pdir, checkout, state, event, now, source=source)
-        if at.timestamp() == best:
+        if live.at.timestamp() == best:
             return None
-        if at.timestamp() > best:
-            return excerpt(rows, client, at, "Live transcript · turn still open", tools=tools) if client else None
+        if live.at.timestamp() > best:
+            if not live.client:
+                return None
+            if any(map(evidence.user_request, live.rows)):
+                return excerpt(live.rows, live.client, live.at, "Live transcript · turn still open", tools=live.tools)
+            return handoff._resolve(
+                pdir, cwd, state, checkout, event, source=source, build=lambda *args: _build(*args, live=live)
+            )
     return handoff._resolve(pdir, cwd, state, checkout, event, source=source, build=_build)

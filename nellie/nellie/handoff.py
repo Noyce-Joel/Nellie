@@ -150,28 +150,21 @@ def _investigation(source):
     if any(r[1] == "S" or r[1] == "A" and re.search(r"(?i)\b(?:done|finished|completed)\b", r[2]) for r in source):
         return None
     calls = [r for r in source if r[1] == "T"]
-    if calls and all(
-        not re.search(r"[;&|<>\n]", r[2])
-        and re.match(
-            r'(?:Read|Glob|Grep) |(?:Bash |(?:exec_command|shell_command) \{"(?:cmd|command)":\s*")'
-            r"(?:cat|rg|grep|head|tail|ls|sed -n|git (?:status|diff|show|log)) ",
-            r[2],
-        )
-        for r in calls
-    ):
+    if calls and all(evidence.inspection(r[2]) for r in calls):
         return user, calls[-1]
     return None
 
 
 def _tests(source, tools):
     """Return display text, supporting rows and a failure flag. Never present a stale pass after an opaque retry."""
-    verified = {call[0]: (result, cmd, outcome) for call, result, cmd, outcome in evidence.checks(source, tools)}
+    # A turn may span the archive and a live suffix, whose byte offsets are relative to separate buffers.
+    verified = {id(call): (result, cmd, outcome) for call, result, cmd, outcome in evidence.checks(source, tools)}
     seen, unknown, lines = set(), set(), []
     for row in reversed(source):
         if row[1] != "T":
             continue
-        if row[0] in verified:
-            result, cmd, outcome = verified[row[0]]
+        if id(row) in verified:
+            result, cmd, outcome = verified[id(row)]
             runner = evidence.TEST.match(cmd)[0]
             if runner in unknown:
                 continue

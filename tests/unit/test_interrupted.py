@@ -67,7 +67,7 @@ def test_scope_age_and_ties_precede_extraction():
         assert latest(str(path.parent)) is None
         assert latest(str(repo)) is None and latest(source="codex") is None
         add("tie")
-        assert latest()[1:] == (None, None, None)
+        assert latest().client is None
 
 
 def test_never_show_a_nested_checkout_or_an_excluded_subdirectory():
@@ -101,6 +101,19 @@ def test_unread_text_only_and_aggregate_budget():
                 raise AssertionError("unread bytes across both paths exceed the limit")
 
 
+def test_private_paths_may_be_hidden_extensionless_or_relative_to_the_active_subdirectory():
+    for name in ("private/.env", "private/README", "./private/config", "private/settings.py"):
+        temp, add, latest, repo = _cases()
+        with temp:
+            sub = repo / "component"
+            hidden = sub / "private"
+            hidden.mkdir(parents=True)
+            add("request", root=sub, text="Investigate " + name + ".")
+            assert latest() and not latest(str(hidden)), name
+            assert not latest(str(hidden / name.rsplit("/", 1)[-1])), name
+            assert latest(str(repo / "other")), name
+
+
 def test_real_interruption_marker_isnt_a_request_and_newlines_survive():
     temp, add, latest, _ = _cases()
     with temp:
@@ -109,6 +122,6 @@ def test_real_interruption_marker_isnt_a_request_and_newlines_survive():
         record["message"]["content"] = "[Request interrupted by user for tool use]"
         with path.open("a") as f:
             f.write(json.dumps(record) + "\n")
-        when, client, rows, _ = latest()
-        block = continuation.excerpt(rows, client, when, "live")
+        turn = latest()
+        block = continuation.excerpt(turn.rows, turn.client, turn.at, "live")
         assert "Check for duplicate invoices." in block and "interrupted by user" not in block, block

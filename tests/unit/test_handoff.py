@@ -106,6 +106,15 @@ def test_hand_edited_or_clipped_lines_cannot_forge_new_evidence():
         assert not [row for row in evidence.rows(entry) if row[1] == "T"]
 
 
+def test_excluded_paths_are_checked_again_when_a_missing_file_was_never_stamped():
+    tree, pdir = _fixture()
+    entry = _entry(tree, pdir)
+    _append(entry, "U: Review private/.env.\nA: I still need to check the invoice path.")
+    assert evidence.rows(entry)
+    assert not evidence.rows(entry, [str(Path(tree, "private"))])
+    assert evidence.rows(entry, [str(Path(tree, "other"))])
+
+
 def test_a_successful_tool_call_is_not_a_passing_test_and_parallel_results_follow_their_ids():
     tool = [3, "T", "Bash pytest tests/test_retry.py"]
     ok = [2, "R", "9 passed"]
@@ -328,7 +337,12 @@ def test_only_a_current_unconditional_agent_step_can_reopen_work():
 
 
 def test_investigation_without_a_reply_quotes_the_actual_request():
-    for call in ("Read src/retry.py", "Bash cat src/retry.py", 'exec_command {"cmd":"rg timeout src/retry.py"}'):
+    for call in (
+        "Read src/retry.py",
+        "Bash cat src/retry.py",
+        'exec_command {"cmd":"rg timeout src/retry.py"}',
+        'exec text(await tools.exec_command({cmd:"cat src/retry.py"}))',
+    ):
         request = "Please fix the timeout in src/retry.py."
         investigation = "\nT: " + call + "\nR: LOCAL_OUTPUT"
         item = _captured("U: " + request + "\nA: I'll take a look." + investigation)
@@ -345,6 +359,8 @@ def test_investigation_without_a_reply_quotes_the_actual_request():
         assert not _captured(investigation.lstrip())
         assert not _captured("U: " + request + "\nA: Done." + investigation)
         assert not _captured("U: " + request + "\nT: Bash cat src/retry.py && echo done > src/retry.py")
+        assert not _captured("U: " + request + '\nT: exec text(await tools.exec_command({cmd:"cat x; do_more"}))')
+        assert not _captured("U: " + request + """\nT: exec await eval(load('w'))('cat src/retry.py')""")
 
 
 def test_summary_must_not_promote_offers_old_plans_or_user_tasks_to_agent_work():

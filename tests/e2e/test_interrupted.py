@@ -9,7 +9,7 @@ from pathlib import Path
 from harness import env, fresh_home, run_hook, sessions, wait_for
 
 
-def _source(name, client, *, initial_meta=False):
+def _source(name, client, *, initial_meta=False, first_request=None):
     home, repo = fresh_home("unfinished-" + name)
     repo = os.path.realpath(repo)
     head = Path(repo, ".git", "HEAD")
@@ -21,6 +21,10 @@ def _source(name, client, *, initial_meta=False):
         meta = dict(id="source", cwd=repo, git={"branch": "joel/retry"})
         row = dict(timestamp=dt.datetime.now(dt.timezone.utc).isoformat(), type="session_meta", payload=meta)
         path.write_text(json.dumps(row) + "\n")
+        if first_request:
+            msg = dict(type="message", role="user", content=[dict(type="input_text", text=first_request)])
+            with path.open("a") as f:
+                f.write(json.dumps(dict(row, type="response_item", payload=msg)) + "\n")
     settings = env(home=home, model="none")
     launch = dict(
         session_id="source", cwd=repo, hook_event_name="SessionStart", source="startup", transcript_path=str(path)
@@ -114,6 +118,20 @@ def test_idle_top_up_retains_the_same_task_after_destination_startup():
     run_hook("start", dest, e, cwd=dest["cwd"], wait=False)
     assert wait_for(lambda: sessions(e["HOME"])[str(path)]["cap_offset"] == path.stat().st_size)
     assert "remaining timeout" in ask(), "capturing idle work should not make it undiscoverable"
+
+
+def test_a_turn_split_across_registration_and_interruption_keeps_its_progress():
+    initial = "Trace duplicate invoices."
+    path, _, put, ask, e = _source("split", "codex", initial_meta=True, first_request=initial)
+    saved = sessions(e["HOME"])[str(path)]
+    assert saved["cap_offset"] == path.stat().st_size and saved["handoff"]
+    put("assistant", "I traced the missing idempotency key.")
+    context = ask()
+    assert initial in context and "missing idempotency key" in context and "live" in context.lower(), context
+    assert sessions(e["HOME"])[str(path)] == saved
+    archive = Path(saved["archive"])
+    archive.write_text(archive.read_text().replace(initial, "Removed."))
+    assert not ask(), "unread progress cannot bring back an edited archive"
 
 
 def test_codex_context_only_in_the_first_slice_cannot_relabel_a_turn_on_branch_switch():

@@ -16,6 +16,8 @@ TAIL = 48 << 10
 WINDOW = 7 * 86400
 MAX_FILES = 4
 PATH = re.compile(r"(?<![\w./~-])/?(?:[\w.-]+/){0,16}[\w-]+(?:\.[\w-]+)+(?![\w/-]|\.[\w.])")
+# Exclusion checks also cover hidden and extensionless files, which aren't candidates for change stamps.
+MENTION = re.compile(r"(?<![\w./~-])(?:~?/)?(?:(?:[\w.-]+/){1,16}[\w.-]+|[\w-]*\.[\w.-]+)(?![\w/-])")
 OID = re.compile(r"[a-f0-9]{40}(?:[a-f0-9]{24})?")
 
 
@@ -146,18 +148,18 @@ def _tail(entry):
     return tail if fingerprint(tail) == mark["hash"] else b""
 
 
-def references_excluded(source, entry, tree, excludes):
+def references_excluded(source, entry, tree, excludes, folders=()):
     """Check named files even if they were missing, excluded or outside the four change stamps at capture."""
     if not excludes:
         return False
-    bases = {tree, entry.get("start"), entry.get("last_cwd")} - {None}
+    bases = {tree, entry.get("start"), entry.get("last_cwd"), *folders} - {None}
     seen = set()
     for _, role, value in source:
         if role not in "UAT":
             continue
-        for match in PATH.finditer(value):
-            name = match[0]
-            if name in seen:
+        for match in MENTION.finditer(value):
+            name = os.path.expanduser(match[0].rstrip("."))
+            if not name or name in seen:
                 continue
             seen.add(name)
             if len(seen) > 64 or any(
@@ -367,6 +369,37 @@ def _exec_result(value, output_only):
     return "" if out.startswith("Warning: truncated output") else out, f"exit {code}"
 
 
+def _command(value):
+    """Command, working directory and Codex output mode (None for a direct shell call)."""
+    tool, _, body = value.partition(" ")
+    if tool == "exec":
+        return _exec_call(body)
+    if tool == "Bash":
+        return body, "", None
+    if tool in ("exec_command", "shell_command"):
+        try:
+            obj = json.loads(body, object_pairs_hook=_unique)
+        except (ValueError, RecursionError):
+            return None
+        if isinstance(obj, dict):
+            return obj.get("cmd") or obj.get("command"), str(obj.get("workdir") or obj.get("cwd") or ""), None
+    return None
+
+
+def inspection(value):
+    """Only familiar inspection tools or a single, literal shell command."""
+    if re.match(r"(?:Read|Glob|Grep) ", value):
+        return True
+    call = _command(value)
+    return bool(
+        call
+        and isinstance(call[0], str)
+        and re.fullmatch(
+            r"""(?:cat|rg|grep|head|tail|ls|sed -n|git (?:status|diff|show|log)) [\w.,: /'"=-]+""", call[0]
+        )
+    )
+
+
 def checks(source, tools):
     """Two latest test results by invocation, even if parallel retries finish in reverse order."""
     results, seen, found = {}, set(), []
@@ -375,24 +408,10 @@ def checks(source, tools):
         if record[1] != "T":
             results[key] = record
             continue
-        tool, _, cmd = record[2].partition(" ")
-        cwd = ""
-        if tool == "exec":
-            wrapper = _exec_call(cmd)
-            if not wrapper:
-                continue
-            cmd, cwd, output_only = wrapper
-        elif tool in ("exec_command", "shell_command"):
-            try:
-                obj = json.loads(cmd, object_pairs_hook=_unique)
-            except (ValueError, RecursionError):
-                continue
-            if not isinstance(obj, dict):
-                continue
-            cmd = obj.get("cmd") or obj.get("command")
-            cwd = str(obj.get("workdir") or obj.get("cwd") or "")
-        elif tool != "Bash":
+        call = _command(record[2])
+        if not call:
             continue
+        cmd, cwd, output_only = call
         if not isinstance(cmd, str) or not re.fullmatch(r"[\w :./=-]{1,160}", cmd):
             continue
         test = TEST.match(cmd)
@@ -406,7 +425,7 @@ def checks(source, tools):
             continue
         row = results[key]
         _, role, value = row
-        if tool == "exec":
+        if output_only is not None:
             if role != "R":
                 continue
             value, exit_info = _exec_result(value, output_only)

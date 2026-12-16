@@ -2,10 +2,12 @@
 
 import os
 import stat
+from collections import namedtuple
 
 from nellie import archive, evidence, transcripts
 
 MAX_BYTES = 4 << 20  # combined budget for this prompt, independent of the number of open threads
+Turn = namedtuple("Turn", "at client rows tools path")
 
 
 def _client(path):
@@ -59,13 +61,17 @@ def _turn(lines, entry, checkout, excludes):
     ids = []
     text = transcripts.shrink(lines, archive.ARCHIVE_RESULT_CHARS, entry["sid"], excludes, dict(context), tool_ids=ids)
     rows = evidence.parse_rows((text + "\n").encode("utf-8", errors="replace"))
-    if evidence.references_excluded(rows, entry, checkout[0], excludes):
+    if evidence.references_excluded(rows, entry, checkout[0], excludes, checked):
         return None
-    return (stamp, rows, evidence.tool_keys(ids)) if any(evidence.user_request(r) for r in rows) else None
+    # Startup or a quiet-session capture may already have saved the request. The caller must
+    # verify that same archive before pairing an unread reply with an earlier request.
+    if any(evidence.user_request(r) for r in rows) or entry.get("handoff") and any(r[1] in "ATRE" for r in rows):
+        return stamp, rows, evidence.tool_keys(ids)
+    return None
 
 
 def latest(state, key, checkout, event, source, excludes, now):
-    """Return (time, client, rows, tools) for the latest uncaptured request. An equal time is ambiguous."""
+    """Return the newest unread turn. An equal time is ambiguous."""
     remaining = MAX_BYTES
     last = None
     for path, entry in state.get("sessions", {}).items():
@@ -99,8 +105,8 @@ def latest(state, key, checkout, event, source, excludes, now):
         if not turn or not 0 <= now - turn[0].timestamp() < evidence.WINDOW:
             continue
         stamp, rows, tools = turn
-        if not last or stamp > last[0]:
-            last = stamp, client, rows, tools
-        elif stamp == last[0]:
-            last = stamp, None, None, None
+        if not last or stamp > last.at:
+            last = Turn(stamp, client, rows, tools, path)
+        elif stamp == last.at:
+            last = Turn(stamp, None, None, None, None)
     return last
