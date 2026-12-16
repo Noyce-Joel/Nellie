@@ -226,26 +226,99 @@ TEST = re.compile(r"(?:(?:uv run|python3? -m) )?(?:pytest|unittest)|(?:npm|pnpm|
 COUNTS = re.compile(r"\b\d+ (?:failed|passed|skipped|errors?|xfailed|xpassed)\b")
 
 
+# Codex can wrap one shell call in JavaScript. Recognize the entire script, including what it printed.
+EXEC = r"await\s+tools\.exec_command\(\s*\{(?P<args>[^{}]+)\}\s*\)"
+ASSIGN = r"(?:const|let|var)\s+(?P<var>[a-zA-Z_]\w*)\s*=\s*"
+PRINT = r"(?:\s*;\s*|[ \t]*\n\s*)text\(\s*(?P=var)(?P<output>\.output)?\s*\)"
+ARG = re.compile(r"""(['"]?)(?P<key>\w+)\1\s*:\s*(?:(['"`])(?P<string>[\w :./=-]+)\3|[0-9]+)""")
+
+
+def _exec_call(script):
+    """Only literal arguments. A clipped call could omit another command or a fabricated result."""
+    if len(script) >= transcripts.TOOL_INPUT_CHARS:
+        return None
+    script = script.strip().removesuffix(";").rstrip()
+    wrapper = (
+        re.fullmatch(r"text\(\s*" + EXEC + r"\s*\)", script)
+        or re.fullmatch(r"text\(\s*\(\s*" + EXEC + r"\s*\)(?P<output>\.output)\s*\)", script)
+        or re.fullmatch(ASSIGN + EXEC + PRINT, script)
+    )
+    if not wrapper:
+        return None
+    args = {}
+    for part in wrapper["args"].rstrip().removesuffix(",").split(","):
+        m = ARG.fullmatch(part.strip())
+        if not m or m["key"] in args:
+            return None
+        allowed = ("cmd", "workdir") if m["string"] else ("yield_time_ms", "max_output_tokens")
+        if m["key"] not in allowed:
+            return None
+        args[m["key"]] = m["string"]
+    return args.get("cmd"), args.get("workdir", ""), bool(wrapper.groupdict().get("output"))
+
+
+def _unique(items):
+    obj = dict(items)
+    if len(obj) != len(items):
+        raise ValueError("duplicate object key")
+    return obj
+
+
+SCRIPT = re.compile(r"^Script completed(?: Wall time:? [0-9]+(?:\.[0-9]+)? seconds)? Output: ?")
+# A clipped serialized exec_command result can still have its complete status before the cut in stdout.
+CLIPPED = re.compile(
+    r'\{"chunk_id":"[0-9a-f]+","wall_time_seconds":[0-9]+(?:\.[0-9]+)?(?:e[+-]?[0-9]+)?,"exit_code":([0-9]{1,3}),'
+    r'(?:"original_token_count":[0-9]+,)?"output":"(?:[^"\\]|\\.)*\\?'
+)
+
+
+def _exec_result(value, output_only):
+    clipped = len(value) >= archive.ARCHIVE_RESULT_CHARS
+    value = SCRIPT.sub("", value)
+    if output_only:
+        if clipped or value.startswith(("Script ", "Process running ", "Warning: truncated output", "{", "[")):
+            return "", ""
+        return value, ""  # text(r.output) omits process metadata
+    if clipped:
+        prefix = CLIPPED.fullmatch(value)
+        return "", "exit " + prefix[1] if prefix else ""
+    try:
+        obj = json.loads(value, object_pairs_hook=_unique)
+    except (ValueError, RecursionError):
+        return "", ""
+    if not isinstance(obj, dict) or obj.get("session_id") is not None:
+        return "", ""
+    code, out = obj.get("exit_code"), obj.get("output")
+    if type(code) is not int or not 0 <= code <= 999 or not isinstance(out, str):
+        return "", ""
+    return "" if out.startswith("Warning: truncated output") else out, f"exit {code}"
+
+
 def checks(source, tools):
     """Two latest test results tied to their actual tool calls. Unknown/missing IDs never count."""
     calls, found = {}, {}
     records = [row for row in source if row[1] in ("T", "R", "E")]
     for key, row in zip(tools[-len(records) :], records[-len(tools) :]):
-        if not key:
+        if not key or tools.count(key) != 2:
             continue
         _, role, value = row
         if role == "T":
-            calls[key] = row if key not in calls else None
+            calls[key] = row
             continue
         call = calls.pop(key, None)
         if not call:
             continue
         tool, _, cmd = call[2].partition(" ")
         cwd = ""
-        if tool in ("exec_command", "shell_command"):
+        if tool == "exec":
+            wrapper = _exec_call(cmd)
+            if not wrapper or role != "R":
+                continue
+            cmd, cwd, output_only = wrapper
+        elif tool in ("exec_command", "shell_command"):
             try:
-                obj = json.loads(cmd)
-            except ValueError:
+                obj = json.loads(cmd, object_pairs_hook=_unique)
+            except (ValueError, RecursionError):
                 continue
             if not isinstance(obj, dict):
                 continue
@@ -258,9 +331,12 @@ def checks(source, tools):
         test = TEST.match(cmd)
         if not test or cmd[test.end() : test.end() + 1] not in ("", " "):
             continue
+        if tool == "exec":
+            value, exit_info = _exec_result(value, output_only)
+        else:
+            code = re.search(r"\b(?:Process exited with code|Exit code:?)[ ]+(\d{1,3})\b", value)
+            exit_info = "exit " + code[1] if code else "tool error" if role == "E" else ""
         counts = ", ".join(COUNTS.findall(value)[:4])
-        code = re.search(r"\b(?:Process exited with code|Exit code:?)[ ]+(\d{1,3})\b", value)
-        exit_info = "exit " + code[1] if code else "tool error" if role == "E" else ""
         result = ", ".join(x for x in (counts, exit_info) if x)
         # The latest retry supersedes an older failure only for the same command and working directory.
         found.pop((cmd, cwd), None)

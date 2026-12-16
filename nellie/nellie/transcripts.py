@@ -45,12 +45,15 @@ def _entry(prefix, text, n):
     return f"{prefix}: " + cut(text.replace("\r\n", "\n").replace("\r", "\n"), n).replace("\n", "\n  ")
 
 
+TOOL_INPUT_CHARS = 200
+
+
 def _tool_summary(name, inp):
     if not isinstance(inp, dict):
         return name
     for k in ("command", "file_path", "pattern", "url", "query", "description", "prompt"):
         if k in inp:
-            return f"{name} {cut(str(inp[k]), 200)}"
+            return f"{name} {cut(str(inp[k]), TOOL_INPUT_CHARS)}"
     return f"{name} {cut(json.dumps(inp), 150)}"
 
 
