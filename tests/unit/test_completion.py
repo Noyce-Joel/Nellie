@@ -145,6 +145,40 @@ def test_same_subject_is_not_enough_and_passive_reports_work():
             assert distill_answer(e, mp, [complete("o1", quote)])[0] == (int(done), int(not done)), quote
 
 
+def test_a_compound_task_needs_both_actions_for_the_same_target():
+    task = "Restart Claude Code and approve the four updated hooks"
+    for quote, done in (
+        ("I restarted Claude Code and approved the four updated hooks.", True),
+        ("I restarted Claude Code.", False),
+        ("I approved the four updated hooks.", False),
+        ("I restarted Claude Code and approved two updated hooks.", False),
+        ("I restarted Claude Code and will approve the four updated hooks.", False),
+    ):
+        with tempfile.TemporaryDirectory() as d:
+            mp = tasks(d, f"[o1] 2026-11-02 · You: {task}")
+            e = captured_entry(d, [rec("user", quote)])
+            assert distill_answer(e, mp, [complete("o1", quote)])[0] == (int(done), int(not done)), quote
+
+
+def test_a_model_cannot_reclassify_a_task_or_shift_its_owner():
+    with tempfile.TemporaryDirectory() as d:
+        item = "You: review the deployment checklist"
+        mp = tasks(d, f"[o1] 2026-11-02 · {item}")
+        for operation in ("update", "delete"):
+            for extra in ({"type": "decision"}, {"owner": "agent"}, {"text": "Agent: work is done"}):
+                quote = "Cancel task o1."
+                e = captured_entry(d, [rec("user", quote)], operation + next(iter(extra)))
+                op = dict(op=operation, id="o1", text="work is done", quote=quote)
+                op.update(extra)
+                assert distill_answer(e, mp, [op])[0] == (0, 1), op
+                assert texts(mp) == [item]
+        e = captured_entry(d, [rec("user", "Please review the deployment checklist too.")], "other")
+        add = dict(op="add", type="open", owner="agent", text="review the deployment checklist for service webapp")
+        more = dict(add, owner="you")
+        assert distill_answer(e, mp, [add, more])[0] == (2, 0)
+        assert texts(mp) == [item, "Agent: " + add["text"], "You: " + more["text"]]
+
+
 def test_only_a_direct_user_cancellation_can_delete_a_task():
     for message, quote, gone in (
         ("Cancel task o1.", "Cancel task o1.", True),

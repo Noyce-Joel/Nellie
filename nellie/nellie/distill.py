@@ -32,7 +32,8 @@ Keep what a future session would otherwise have to rediscover:
   the whole action in the last exchange (U: for You, A: for Agent). Example: "review the API changes" ->
   "I reviewed the API changes." Only delete an open item the user explicitly cancels, quoting that request.
   Never infer completion from a plan, a question, partial or skipped work, or a similar task. If work remains
-  after a merge, push, close or answer, update the same id with the next step and owner. Leave uncertain items alone.
+  after a merge, push, close or answer, update the same id with the next step for that owner. Add a separate item
+  for another owner's work. Leave uncertain items alone.
 - decision: a choice the user made or agreed to (approach, design, scope, what NOT to do) and why
 - rule: a standing instruction from the user to the agent (see RULES below)
 - gotcha: an error or surprise the session hit (E: lines, failed attempts, wrong assumptions)
@@ -198,6 +199,9 @@ def commit(
     closing, latest = [], ""
     for o in ops:  # each op to the file that holds its fact (none sent: memory.md, which refuses it)
         p, f = sent.get(o.get("id"), (memory_path, None))
+        if f and f["type"] == "open" and o.get("op") != "add" and not edits.same_owner(f, o):
+            refused += 1
+            continue
         if o.get("op") == "complete" or o.get("op") == "delete" and f and f["type"] == "open":
             # A competing update or touch wins in either order. Never treat a bare delete as proof.
             if p == memory_path and f and f["type"] == "open" and sum(x.get("id") == f["id"] for x in ops) == 1:

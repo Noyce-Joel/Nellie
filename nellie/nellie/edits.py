@@ -21,6 +21,20 @@ ANCHOR = re.compile(r"#\d+\b|\b[A-Z]{2,}-\d+\b")  # a PR number, a ticket key
 NOTE = re.compile(
     r" \((?:#\d+ (?:merged \d{4}-\d\d-\d\d|closed unmerged)|[0-9a-f]{7,40} pushed)\)"
 )  # pr_status's notes
+OWNERS = ("You", "Agent", "Waiting")
+
+
+def _owner(text):
+    name, colon, _ = text.partition(":")
+    return name if colon and name in OWNERS else None
+
+
+def same_owner(f, op):
+    """A model cannot turn an open id into another type or another person's task via either owner or text."""
+    who = _owner(f["text"])
+    return op.get("type") in (None, "open") and (
+        not who or op.get("owner") in (None, who.lower()) and _owner(str(op.get("text") or "").strip()) in (None, who)
+    )
 
 
 def repeats(text, facts):
@@ -30,6 +44,8 @@ def repeats(text, facts):
     is high and short facts never match."""
     t, a = set(memory.terms(text)), set(ANCHOR.findall(text))
     for f in facts:
+        if f["type"] == "open" and _owner(text) != _owner(f["text"]):
+            continue  # different people can have the same task
         u = set(memory.terms(f["text"]))
         share = len(t & u) / min(len(t), len(u)) if t and u else 0
         if not f.get("pin") and (
@@ -82,7 +98,7 @@ def _confirmed(original, op, excerpt):
     owner, _, task = original["text"].partition(": ")
     cancel, quote = op["op"] == "delete", op.get("quote")
     role = "U" if cancel else {"You": "U", "Agent": "A"}.get(owner)
-    if not role or not isinstance(quote, str) or not quote.strip() or op.get("owner") not in (None, owner.lower()):
+    if not role or not isinstance(quote, str) or not quote.strip():
         return False
     entries = re.split(r"\n(?=\S)", excerpt)
     start = next((i for i in reversed(range(len(entries))) if entries[i].startswith(role + ": ")), None)
@@ -112,12 +128,7 @@ def _confirmed(original, op, excerpt):
 
 def retire(mem, op, original, today, excerpt, sid):
     """Close only an unchanged open item, after updates. A weekly tidy has no evidence except exact duplicates."""
-    if (
-        original.get("pin")
-        or original["date"] > today
-        or original not in mem["facts"]
-        or op.get("type") not in (None, "open")
-    ):
+    if original.get("pin") or original["date"] > today or original not in mem["facts"]:
         return False
     cancel = op["op"] == "delete"
     if sid is None:
@@ -387,9 +398,6 @@ def settle_all(folders, today):
             except (OSError, ValueError):
                 pass
     return n
-
-
-OWNERS = ("You", "Agent", "Waiting")
 
 
 def commit_file(path, default_md, apply, today, project=""):
