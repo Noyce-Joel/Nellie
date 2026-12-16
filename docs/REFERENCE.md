@@ -320,6 +320,40 @@ Hooks take effect in new sessions. To start with memory, run `nellie adopt` once
 
 If you added a local clone as the marketplace instead (`claude plugin marketplace add /path/to/Nellie`), point the alias at that clone's `nellie/nellie` folder.
 
+### Terminal views
+
+`nellie projects` puts the current project first and marks it with `›`. Another clone that shares its memory appears beneath it with `↳`. Within each state, the busiest projects come first. In a narrow window the counts and states move below the folders.
+
+```text
+  Nellie  /  Projects  ────────────────────────────────  2 live  ·  1 orphan
+
+    Folder                                                Sessions   State
+  › ~/code/acme-api                                             12   live
+      ↳ ~/work/api-copy
+    ~/code/web                                                  24   live
+    ~/code/old-api  ·  key Users-you-code-old-api                3   orphan
+
+  nellie projects --plain  ·  All memory keys and full paths
+```
+
+`nellie why` starts with the handoff. The evidence below it links each note ID to a Markdown file and each excerpt to a numbered line in the redacted archive.
+
+```text
+  Nellie  /  Handoff  ─────────────────────────────────────────  h31a94c28bd
+
+  fix/retries · Claude Code · 2026-12-15 14:01 · HEAD at capture 48bd1ce0
+
+  Decision [d12]    Use the event ID as the retry key.
+  Next [o13]        Fix the timeout in src/retry.py and rerun test_retry.
+  Tests [T/R]       pytest test_retry.py → 1 failed, 2 passed
+  Since capture     src/retry.py touched. Check the diff and rerun relevant
+                    tests.
+```
+
+`nellie show` groups the facts a session receives and puts their age in days beside them. Use `nellie show --plain` to see the full text, including the agent's search instructions. `nellie status` separates call usage and pending work from past errors and lists any failing sessions and skipped text.
+
+Add `--plain` after a command to get the original output. Pipes and file redirects select it automatically. For example, `nellie status --json` and `nellie status > status.json` produce the same JSON. Set `NO_COLOR=1` to keep the layout without color.
+
 ## Codex
 
 Nellie also runs in OpenAI's Codex CLI (tested with 0.167.0), into the same `~/.nellie`. A repo you use from both tools has one memory.
@@ -424,7 +458,7 @@ nellie/                            the plugin
     ├── pacing jobs upkeep allow   the background jobs and the hooks’ fast paths
     ├── recall handoff             reminders and checkout-specific startup evidence
     ├── continuation interrupted   explicit pickup of archived and active turns
-    └── doctor cli                 read-only checks and the commands
+    └── doctor terminal cli        local checks, terminal views and commands
 tests/
 ├── unit/                          one file per domain module
 └── e2e/                           hook.sh and the commands, with HOME in a temp folder

@@ -195,6 +195,8 @@ nellie adopt             # bring in the sessions you've already had
 nellie projects          # every project Nellie knows and where it is
 ```
 
+In a terminal, Nellie groups facts under headings and wraps long lines to fit. Run `nellie show --plain` for the exact startup digest or `nellie status --json` for JSON. Pipes and files keep the original output. [See the terminal views](docs/REFERENCE.md#terminal-views).
+
 Settings (model, daily cap, digest size, retention, excluded folders) are in [Configuration](docs/REFERENCE.md#configuration). Something not working? See [Troubleshooting](docs/REFERENCE.md#troubleshooting).
 
 ## Uninstall
