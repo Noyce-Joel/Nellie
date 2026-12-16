@@ -130,12 +130,6 @@ def status_cmd(view=None):
     print(json.dumps(data, indent=1))
 
 
-def doctor_cmd():
-    from nellie import doctor
-
-    sys.exit(doctor.run(sys.argv[2:]))
-
-
 def render():
     """show --render: hook.sh runs it at SessionStart when a memory file was saved after the digest it is about to print,
     which means you edited one, or when paths.tsv doesn't list the folder: a second clone of a repo is matched to its
@@ -209,14 +203,15 @@ def main():
     if name == "show" and "--render" in args:
         return render()
 
-    if name == "doctor":
-        return doctor_cmd()
-
     view = None
-    if sys.stdout.isatty() and "--plain" not in args and not (name == "status" and "--json" in args):
+    if sys.stdout.isatty() and "--plain" not in args and not (name in ("status", "doctor") and "--json" in args):
         from nellie import terminal
 
         view = terminal.View()
+    if name == "doctor":
+        from nellie import doctor
+
+        sys.exit(doctor.run(args, view))
     if name == "why":
         return handoff.why([a for a in args if a != "--plain"], view)
     if name == "adopt":

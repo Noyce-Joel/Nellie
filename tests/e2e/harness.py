@@ -137,7 +137,7 @@ def nellie(cmd, stdin="", e=None, cwd=REPO):
     ).stdout
 
 
-def terminal(cmd, e, cwd, width=80):
+def terminal(cmd, e, cwd, width=80, *, code=0):
     """Same entry point with stdout attached to a terminal. Keep stderr separate."""
     master, slave = os.openpty()
     with os.fdopen(master, "rb", buffering=0) as reader, os.fdopen(slave, "wb") as writer:
@@ -161,7 +161,7 @@ def terminal(cmd, e, cwd, width=80):
                 out.extend(data)
             else:
                 child.kill()
-            assert child.wait(timeout=10) == 0, out
+            assert child.wait(timeout=10) == code, out
             return out.decode().replace("\r\n", "\n")
 
 

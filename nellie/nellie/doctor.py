@@ -353,53 +353,62 @@ def diagnose():
     return result
 
 
-def _print(result):
+def _fields(result):
+    """Use the same labels and counts in a terminal and redirected output."""
+
     def details(counts, *fields):
         return "".join(f", {counts[k]} {k.replace('_', ' ')}" for k in fields if counts[k])
 
-    verdict = {"ok": "Local checks passed", "empty": "No sessions to check yet", "attention": "Needs attention"}
-    print(f"Nellie · {verdict[result['verdict']]}")
     hooks = result["hooks"]
-    print(f"Past hooks · Claude Code {hooks['claude']}, Codex {hooks['codex']}. Current trust is unknown.")
+    yield "Past hooks", f"Claude Code {hooks['claude']}, Codex {hooks['codex']}. Trust not checked."
     if result["verdict"] == "empty":
-        print("Start a session in an included repo, finish a turn and check again. In Codex, review /hooks.")
+        yield (
+            "Next step",
+            "Start a session in an included repo, finish a turn and check again. In Codex, review /hooks.",
+        )
     elif "sessions" in result:
         s, a, h, c = (result[k] for k in ("summaries", "archives", "handoff", "caches"))
-        print(
-            f"Sessions · {result['sessions']} total, {result['ended']} ended · Archives · {a['checked']} checked"
-            + details(a, "missing", "invalid", "collisions")
-            + (f" ({a['possibly_expired']} may be from retention)" if a["possibly_expired"] else "")
-        )
+        yield "Sessions", f"{result['sessions']} total, {result['ended']} ended"
+        archives = f"{a['checked']} checked" + details(a, "missing", "invalid", "collisions")
+        if a["possibly_expired"]:
+            archives += f" ({a['possibly_expired']} may be from retention)"
+        yield "Archives", archives
         if s["enabled"]:
             calls = s["calls_today"] if s["calls_today"] is not None else "?"
-            print(
-                f"Summaries · {s['pending_chars']} characters pending, {s['due']} due"
-                + details(s, "overdue", "failed", "skipped")
-                + f" · {calls}/{s['daily_call_cap']} calls today"
-                + (" (paused)" if s["paused"] else "")
-            )
+            summary = f"{s['pending_chars']:,} characters pending, {s['due']} due"
+            summary += details(s, "overdue", "failed", "skipped")
+            summary += f" · {calls}/{s['daily_call_cap']} calls today"
+            yield "Summaries", summary + (" (paused)" if s["paused"] else "")
         else:
-            print("Summaries · off (archive only)")
-        print(
-            f"Handoff · {'on' if h['enabled'] else 'off'}, {h['checkpoints']} recent checkpoints"
-            + details(h, "invalid")
-        )
-        print(
-            f"Startup and reminders · {c['checked']} files checked"
-            + details(c, "stale", "missing", "invalid", "refresh_pending")
-            + (f", {c['refresh_on_start']} due for refresh next session" if c["refresh_on_start"] else "")
-        )
+            yield "Summaries", "off (archive only)"
+        count = h["checkpoints"]
+        checkpoints = f"{'on' if h['enabled'] else 'off'}, {count} recent checkpoint{'s' if count != 1 else ''}"
+        yield "Handoff", checkpoints + details(h, "invalid")
+        caches = f"{c['checked']} files checked" + details(c, "stale", "missing", "invalid", "refresh_pending")
+        if c["refresh_on_start"]:
+            caches += f", {c['refresh_on_start']} due for refresh next session"
+        yield "Startup & recall", caches
+
+
+def _print(result, view=None):
+    verdict = {"ok": "Local checks passed", "empty": "No sessions to check yet", "attention": "Needs attention"}
+    title = verdict[result["verdict"]]
+    if view:
+        return view.doctor(title, _fields(result), result["issues"])
+    print(f"Nellie · {title}")
+    for label, value in _fields(result):
+        print(f"{label} · {value}")
     for issue in result["issues"]:
         print(f"- {issue}")
 
 
-def run(args):
-    if args not in ([], ["--json"]):
-        print("usage: nellie doctor [--json]")
+def run(args, view=None):
+    if args not in ([], ["--plain"], ["--json"]):
+        print("usage: nellie doctor [--plain | --json]")
         return 0 if args in (["--help"], ["-h"]) else 2
     result = diagnose()
-    if args:
+    if args == ["--json"]:
         print(json.dumps(result, indent=2))
     else:
-        _print(result)
+        _print(result, view)
     return int(result["verdict"] == "attention")

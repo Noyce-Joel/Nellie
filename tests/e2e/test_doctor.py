@@ -8,7 +8,7 @@ import sys
 import time
 from pathlib import Path
 
-from harness import PLUGIN, fresh_home
+from harness import PLUGIN, fresh_home, terminal
 
 from nellie import archive, config, evidence
 
@@ -74,6 +74,26 @@ def test_first_use_never_creates_the_store_or_claims_hook_trust():
     assert "usage" in run(home, "--PRIVATE", code=2)
     write(home / ".nellie/state.v2.json", {"version": config.VERSION, "sessions": {}})
     assert report(home)["verdict"] == "empty"
+
+
+def test_terminal_doctor_wraps_and_preserves_plain_json_and_exit_status():
+    home, m, _, _, e = store("terminal")
+    env = dict(HOME=str(home), NELLIE_INCLUDE_PATHS=str(home.parent), PATH="/usr/bin:/bin", TERM="xterm")
+    root = e["root"]
+    before = snapshot(home)
+    assert "\033[" in terminal("doctor", env, root)
+    assert terminal("doctor --plain", env, root) == run(home)
+    assert json.loads(terminal("doctor --json", env, root)) == report(home)
+    env["NO_COLOR"] = "1"
+    for width in (24, 44, 80):
+        output = terminal("doctor", env, root, width)
+        assert "Doctor" in output and "Archives" in output and "Past hooks" in output, output
+        assert "PRIVATE" not in output and "\033" not in output and max(map(len, output.splitlines())) <= width
+    assert snapshot(home) == before
+    write(m / "state.v2.json", "PRIVATE invalid JSON")
+    issue = terminal("doctor", env, root, 40, code=1)
+    assert "Needs attention" in issue and "state.v2.json" in issue and "PRIVATE" not in issue, issue
+    assert max(map(len, issue.splitlines())) <= 40, issue
 
 
 def test_active_capture_is_normal_and_last_error_is_history():

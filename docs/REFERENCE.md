@@ -350,7 +350,7 @@ If you added a local clone as the marketplace instead (`claude plugin marketplac
                     tests.
 ```
 
-`nellie show` groups the facts a session receives and puts their age in days beside them. Use `nellie show --plain` to see the full text, including the agent's search instructions. `nellie status` separates call usage and pending work from past errors and lists any failing sessions and skipped text.
+`nellie show` groups the facts a session receives and puts their age in days beside them. Use `nellie show --plain` to see the full text, including the agent's search instructions. `nellie status` separates call usage and pending work from past errors and lists any failing sessions and skipped text. `nellie doctor` groups local checks and gives next steps when something needs attention. Use `nellie doctor --plain` for unstyled text or `nellie doctor --json` for scripts.
 
 Add `--plain` after a command to get the original output. Pipes and file redirects select it automatically. For example, `nellie status --json` and `nellie status > status.json` produce the same JSON. Set `NO_COLOR=1` to keep the layout without color.
 
