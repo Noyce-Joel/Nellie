@@ -144,7 +144,19 @@ def _tail(entry):
 
 def rows(entry):
     """Only whole archived entries, with byte positions from the end. Reject a changed or ambiguous source."""
-    tail = _tail(entry)
+    return parse_rows(_tail(entry))
+
+
+def user_request(row):
+    """A host interruption notice is sometimes the last user-shaped record in an unfinished turn."""
+    return row[1] == "U" and row[2].strip() not in (
+        "[Request interrupted by user]",
+        "[Request interrupted by user for tool use]",
+    )
+
+
+def parse_rows(tail):
+    """Parse complete, redacted archive-format lines, keeping multi-line messages together."""
     size = len(tail)
     out = []
     for raw in tail.split(b"\n")[:-1]:

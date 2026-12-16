@@ -32,6 +32,14 @@ def capture_session(
     about SLICE_BYTES at a time (a deadline only ever cuts off the tail): read and redact outside the state lock,
     append under it. If another capture moved the offset meanwhile, read again (twice at most). A compaction marks
     what is captured by then as due, however short."""
+    # Interruption need not fire Stop. Record the checkout at registration so an explicit
+    # pickup can check the branch even when the transcript is still empty at SessionStart.
+    scope = None
+    if reopened and start and config.opt("handoff", "on") != "off":
+        with contextlib.suppress(OSError, ValueError):
+            tree, branch, _ = evidence.checkout(start)
+            if branch is not None:
+                scope = [tree, branch]
     with schedule.lock():
         state = schedule.load()
         if projects.blocked(key, root, start or state["sessions"].get(path, {}).get("start"), state):
@@ -46,6 +54,10 @@ def capture_session(
         e["ended"] = (
             e["ended"] and not reopened
         ) or ended  # sticky against a late Stop; SessionStart (a resume) re-opens
+        if e["ended"] or reopened:
+            e.pop("active_checkout", None)
+            if scope and not e["ended"]:
+                e["active_checkout"] = scope
         if root:
             e.setdefault("root", root)
         if start:  # the folder it started in: what exclude_paths is checked against
@@ -254,6 +266,6 @@ def event(seconds, capture=False):
         reopened=name == "SessionStart",
         start=cwd,
         defer_render=capture and name == "SessionEnd",
-        observe=name in ("Stop", "SessionEnd"),
+        observe=name in ("Stop", "SessionEnd") or (name == "SessionStart" and ev.get("source") == "startup"),
     )
     return tp

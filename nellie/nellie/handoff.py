@@ -37,7 +37,7 @@ def _fact(pdir, ref, source):
     return None
 
 
-def _current(pdir, checkout, state, event, now, *, source=None):
+def _latest(pdir, checkout, state, event, now, *, source=None):
     """Latest by actual recorded activity, including a resumed old file. Don't fall back past a dismissal,
     a removed archive, a tie, or an unrelated newer task on this checkout."""
     tree, branch, head = checkout
@@ -63,6 +63,11 @@ def _current(pdir, checkout, state, event, now, *, source=None):
             selected = None
         elif t.timestamp() > best:
             best, selected = t.timestamp(), (path, entry, t, head)
+    return best, selected
+
+
+def _current(pdir, checkout, state, event, now, *, source=None):
+    best, selected = _latest(pdir, checkout, state, event, now, source=source)
     if not selected:
         return None
     path, entry, _, _ = selected

@@ -2,6 +2,7 @@
 
 import os
 import re
+import time
 
 from nellie import config, disk
 
@@ -45,8 +46,9 @@ def _other(event, state):
 
 def excerpt(rows, client, at, reference, *, files=(), change="", active=True):
     """One turn, as untrusted quotations. Never splice a tool result or a previous answer into this turn."""
-    from nellie import handoff
+    from nellie import evidence, handoff
 
+    rows = [r for r in rows if r[1] != "U" or evidence.user_request(r)]
     if not rows:
         return None
     start = next((i for i in reversed(range(len(rows))) if rows[i][1] == "U"), 0)
@@ -115,7 +117,7 @@ def _build(pdir, selected, excludes):
 
 def context(key, event, source):
     """Only the caller's checkout, even if several worktrees share the same project and branch."""
-    from nellie import evidence, handoff
+    from nellie import evidence, handoff, interrupted, projects
 
     if config.opt("handoff", "on") == "off":
         return None
@@ -129,4 +131,17 @@ def context(key, event, source):
     checkout = evidence.checkout(cwd)
     if event.get("cwd") and event["cwd"] != cwd and evidence.checkout(event["cwd"])[:2] != checkout[:2]:
         return None
+    root = projects.repo_root(cwd)
+    if projects.ignored(root, cwd) or projects.blocked(key, root, cwd, state):
+        return None
+    now = time.time()
+    live = interrupted.latest(state, key, checkout, event, source, projects.excluded(), now)
+    if live:
+        at, client, rows = live
+        # Compare against the newest archive even when dismissed, missing or tied.
+        best, _ = handoff._latest(pdir, checkout, state, event, now, source=source)
+        if at.timestamp() == best:
+            return None
+        if at.timestamp() > best:
+            return excerpt(rows, client, at, "Live transcript · turn still open") if client else None
     return handoff._resolve(pdir, cwd, state, checkout, event, source=source, build=_build)
