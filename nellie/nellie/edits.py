@@ -13,7 +13,7 @@ from nellie import disk, memory
 TOMB_LINE = re.compile(r"^- (\d{4}-\d{2}-\d{2}) · (.+)$")
 FORGOTTEN_NEW = "# Lines you deleted. Nellie never adds these again. Delete a line here to allow it.\n"
 TRASH_NEW = (
-    "# Lines Nellie took out or rewrote: date · why [by the id that replaced it] · file · the old line.\n"
+    "# Lines Nellie took out or rewrote: date · why [by replacement id or session] · file · the old line.\n"
     "# Never shown or sent to a model. To restore one, copy the old line back into its file.\n"
 )
 
@@ -47,6 +47,87 @@ def repeats(text, facts):
 def gone(mem, f, why, by=None):
     """Note why `f` leaves `mem` or loses its text (to_trash() files it); `why` None: its text is kept elsewhere (a move)."""
     mem.setdefault("gone", {})[f["id"]] = (why, by)
+
+
+def _finished(task, quote):
+    """Match a direct past-tense report to the whole action, including each qualifier, path and number.
+    Deliberately narrow: shared keywords, or even a shared PR number, do not establish completion."""
+
+    def words(text):
+        return [w for w in text.replace("`", "").split() if w not in ("a", "an", "the", "The")]
+
+    def past(verb):
+        irregular = {"run": "ran", "rerun": "reran", "send": "sent", "write": "wrote", "build": "built"}
+        verb = verb.lower()
+        if re.search("[^aeiou]y$", verb):
+            return verb[:-1] + "ied"
+        return irregular.get(verb, verb.removesuffix("e") + "ed")
+
+    want = words(task)
+    passive = re.fullmatch(r"(.+) (?:is|are|was|were|has been|have been) (\w+(?: and \w+)?)", quote)
+    active = re.sub(r"(?i)^(?:i|we)(?: have|['’]ve)? (?:already |just )?", "", quote)
+    said = words(passive[2] + " " + passive[1] if passive else active)
+    return (
+        len(want) >= 2
+        and len(want) == len(said)
+        and all(
+            past(a) == b.lower() if i == 0 or want[i - 1] in ("and", "then") else a == b
+            for i, (a, b) in enumerate(zip(want, said))
+        )
+    )
+
+
+def _confirmed(original, op, excerpt):
+    """Match a whole sentence from the last exchange. Read its context even if the quote omits a qualification."""
+    owner, _, task = original["text"].partition(": ")
+    cancel, quote = op["op"] == "delete", op.get("quote")
+    role = "U" if cancel else {"You": "U", "Agent": "A"}.get(owner)
+    if not role or not isinstance(quote, str) or not quote.strip() or op.get("owner") not in (None, owner.lower()):
+        return False
+    entries = re.split(r"\n(?=\S)", excerpt)
+    start = next((i for i in reversed(range(len(entries))) if entries[i].startswith(role + ": ")), None)
+    if start is None or any(x.startswith(("U: ", "E: ", "S: ")) for x in entries[start + 1 :]):
+        return False
+    row = entries[start]
+    if role == "U" and not memory.user_words(row):
+        return False
+    statement = " ".join(row[3:].split())
+    quote, task = quote.strip().rstrip(".!"), task.rstrip(".!")
+    if cancel:
+        if statement.rstrip(".!") != quote:
+            return False
+        match = re.fullmatch(r"(?i)(?:please )?(?:cancel|drop|remove|delete|forget) (?:task )?(.+)", quote)
+        match = match or re.fullmatch(r"(?i)(?:task )?(.+) is (?:obsolete|no longer needed)", quote)
+        return bool(match and match[1] in (original["id"], task))
+    turns = " ".join(x[3:] for x in entries[start:] if x.startswith(("U: ", "A: ")))
+    if re.search(
+        r"(?i)\?|<pasted_content|\[(?:private|redacted)\]|\b(?:not|never|no|if|but|except|still|unless|"
+        r"skip\w*|fail\w*|partial\w*|incomplete|pending|reopen\w*|actually|correction|wrong|again|"
+        r"undo|undone|revert\w*|rolled back|broken|remaining)\b|n['’]t\b",
+        turns,
+    ):
+        return False
+    return quote in (s.rstrip(".!") for s in re.split(r"(?<=[.!?])\s+", statement)) and _finished(task, quote)
+
+
+def retire(mem, op, original, today, excerpt, sid):
+    """Close only an unchanged open item, after updates. A weekly tidy has no evidence except exact duplicates."""
+    if (
+        original.get("pin")
+        or original["date"] > today
+        or original not in mem["facts"]
+        or op.get("type") not in (None, "open")
+    ):
+        return False
+    cancel = op["op"] == "delete"
+    if sid is None:
+        if not cancel or sum(f["text"] == original["text"] for f in mem["facts"] if f["type"] == "open") < 2:
+            return False
+    elif not _confirmed(original, op, excerpt):
+        return False
+    gone(mem, original, "consolidate-delete" if not sid else "cancelled" if cancel else "completed", sid)
+    mem["facts"].remove(original)
+    return True
 
 
 def to_trash(before, after, why, key=str):
