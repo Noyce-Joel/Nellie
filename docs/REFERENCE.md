@@ -378,7 +378,7 @@ What's different from Claude Code:
 - **Reading memory.** Codex's sandbox already allows reads outside the workspace, so the agent can search `~/.nellie` without asking.
 - **Fewer hooks.** Codex gets the start, prompt, end-of-turn and end hooks. The before-edit hook and [rules that ask first](#rules-that-ask-first) are Claude Code only.
 - **The rule skill.** `$nellie-rule <your rule>` writes a rule, as [in Claude Code](#the-rule-skill). A pattern it adds gates in Claude Code only. Codex's sandbox doesn't allow writes outside your workspace, so approve the write when Codex asks, or start it with `codex --add-dir ~/.nellie`. Where Codex can't ask, as in `codex exec`, the agent gives you the line to type instead.
-- **Commands.** Run them as `python3 ~/.codex/plugins/cache/nellie/nellie/0.5.1/nellie <command>`. `adopt` only finds Claude Code sessions.
+- **Commands.** Run them as `python3 ~/.codex/plugins/cache/nellie/nellie/0.5.2/nellie <command>`. `adopt` only finds Claude Code sessions.
 - **Finding Codex.** Background calls use the `codex` on your `PATH`. Set `NELLIE_CODEX_BIN` to point at another one.
 
 ## Privacy

@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
-  <a href="nellie/.claude-plugin/plugin.json"><img src="https://img.shields.io/badge/version-0.5.1-green.svg" alt="Version 0.5.1"></a>
+  <a href="nellie/.claude-plugin/plugin.json"><img src="https://img.shields.io/badge/version-0.5.2-green.svg" alt="Version 0.5.2"></a>
   <img src="https://img.shields.io/badge/python-3.9%2B-3776AB.svg" alt="Python 3.9+">
   <img src="https://img.shields.io/badge/dependencies-none-brightgreen.svg" alt="No dependencies">
 </p>

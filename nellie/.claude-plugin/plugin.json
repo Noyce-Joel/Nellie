@@ -1,6 +1,6 @@
 {
   "name": "nellie",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Lightweight per-repo memory for Claude Code: every turn archived (redacted) as it happens, batched Haiku distills on your own Claude Code login or provider, a short digest at session start, the stored facts that name a file before you edit it, and ask/deny rules you write for Bash commands. Everything in ~/.nellie. No daemon, no MCP server, no telemetry.",
   "author": {
     "name": "Joel Noyce"
