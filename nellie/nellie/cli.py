@@ -22,7 +22,7 @@ def capture_cmd(sync=False):
         jobs.distill_all(tp)
 
 
-def retry():
+def retry(view=None):
     """Run by you: lift a pause and every back-off now, and rewrite the digests. Skipped spans stay skipped; their
     text is in the archive."""
     with schedule.lock():
@@ -37,15 +37,26 @@ def retry():
             with contextlib.suppress(OSError, ValueError):
                 inject.warn(pdir, root, disk.load(config.STATUS, {}), st)
         inject.warn_global()
+    if view:
+        return view.message("Retry", "Pause and back-offs cleared.")
     print("nellie: pause and back-offs cleared")
 
 
-def adopt(hours=None):
+def adopt(hours=None, view=None):
     """Run by you, once after installing: archive the sessions that began before Nellie was installed, so run none of
     its hooks, and wrote in the last `hours`; from their start, model-free. The jobs distill them as usual. By default
     30 days where a project has no memory.md yet, else 1, so no session older than its memory is distilled after it. It
     excludes what the hooks last saw in exclude_paths (a terminal has no plugin options) and can't see a project's
     own plugin settings, so check what it lists."""
+
+    def skipped(path, reason):
+        if view:
+            view.adoption(path, reason=reason)
+        else:
+            print(f"skipped {path}: {reason}")
+
+    if view:
+        view.heading("Adopt")
     state, excludes, n = disk.load(config.STATE2, {}), projects.excluded(), 0
     for tp in sorted(glob.glob(os.path.join(glob.escape(os.path.expanduser("~/.claude/projects")), "*", "*.jsonl"))):
         age = time.time() - os.path.getmtime(tp)
@@ -54,15 +65,15 @@ def adopt(hours=None):
         cwd = projects.start_cwd(tp)
         cwd = cwd and os.path.realpath(cwd)
         if not cwd or transcripts.under(cwd, excludes):
-            print(f"skipped {tp}: " + ("in exclude_paths" if cwd else "no folder in its first records"))
+            skipped(tp, "in exclude_paths" if cwd else "no folder in its first records")
             continue
         root = projects.repo_root(cwd)
         if projects.ignored(root, cwd):
-            print(f"skipped {tp}: a temp or app-data folder")
+            skipped(tp, "a temp or app-data folder")
             continue
         pdir = projects.project_dir(root)
         if projects.blocked(os.path.basename(pdir), root, cwd):
-            print(f"skipped {tp}: project in exclude_paths")
+            skipped(tp, "project in exclude_paths")
             continue
         if hours is None and age > 24 * 3600 and os.path.exists(os.path.join(pdir, "memory.md")):
             continue
@@ -71,45 +82,52 @@ def adopt(hours=None):
             tp, os.path.basename(tp)[: -len(".jsonl")], os.path.basename(pdir), pdir, excludes, root=root, start=cwd
         )
         n += 1
-        print(f"adopted {tp} ({root})")
+        if view:
+            view.adoption(tp, root=root)
+        else:
+            print(f"adopted {tp} ({root})")
+    if view:
+        view.line(f"{n} session{'s' if n != 1 else ''} adopted. The next Nellie job distills what is due.")
+        return
     print(f"nellie: {n} session(s) adopted; the next Nellie job distills what is due")
 
 
-def projects_cmd():
+def projects_cmd(view=None):
     """Run by you: every project folder: live (a folder on disk points at it), ignored (a temp or app-data folder) or
     orphan (none does: it was deleted, or moved); its sessions; its name; where it is, or was. An orphan's files stay
     in ~/.nellie/projects/<name>/: nothing loads them, and you can search them or copy lines into another project's
     files by hand."""
-    have = projects.rows()
+    have, rows = projects.rows(), []
     for d in sorted(os.path.basename(p[:-1]) for p in disk.store_glob(config.M, "")):
         paths = [p for p, k in have if k == d]
         live = [p for p in paths if os.path.isdir(p)]
         n = len(glob.glob(os.path.join(glob.escape(config.M), "projects", d, "sessions", "*.md")))
-        print(
-            f"{'live' if live else 'ignored' if paths and projects.ignored(paths[0]) else 'orphan':8}{n:5} sessions  "
-            f"{d}  {', '.join(live or paths) or '(folder unknown)'}"
-        )
+        state = "live" if live else "ignored" if paths and projects.ignored(paths[0]) else "orphan"
+        if view:
+            rows.append((state, n, d, live or paths))
+        else:
+            print(f"{state:8}{n:5} sessions  {d}  {', '.join(live or paths) or '(folder unknown)'}")
+    if view:
+        view.projects(rows, projects.repo_root(os.getcwd()))
 
 
-def status_cmd():
+def status_cmd(view=None):
     st, state = disk.load(config.STATUS, {}), disk.load(config.STATE2, {})
     sessions = state.get("sessions", {})
-    print(
-        json.dumps(
-            {
-                **st,
-                "calls_today": config.calls_today(),
-                "daily_call_cap": config.opt("daily_call_cap", 80),
-                "paused_until": state.get("pause_until") or None,
-                "pending_chars": sum(e["conv_len"] - e["distilled"] for e in sessions.values()),
-                "failing": {p: e.get("last_error") for p, e in sessions.items() if e.get("last_error")},
-                "skipped": {
-                    p: e["skipped"] for p, e in sessions.items() if isinstance(e.get("skipped"), list) and e["skipped"]
-                },
-            },
-            indent=1,
-        )
-    )
+    data = {
+        **st,
+        "calls_today": config.calls_today(),
+        "daily_call_cap": config.opt("daily_call_cap", 80),
+        "paused_until": state.get("pause_until") or None,
+        "pending_chars": sum(e["conv_len"] - e["distilled"] for e in sessions.values()),
+        "failing": {p: e.get("last_error") for p, e in sessions.items() if e.get("last_error")},
+        "skipped": {
+            p: e["skipped"] for p, e in sessions.items() if isinstance(e.get("skipped"), list) and e["skipped"]
+        },
+    }
+    if view:
+        return view.status(data)
+    print(json.dumps(data, indent=1))
 
 
 def render():
@@ -139,25 +157,29 @@ def render():
         inject.warn_global()
 
 
-def show():
-    if "--render" in sys.argv:
-        return render()
+def show(view=None):
+    def message(text):
+        return view.message("Digest", text) if view else print(text)
+
     root = projects.repo_root(os.getcwd())
     if projects.ignored(root, os.getcwd()):
-        return print(f"no memory for this folder: {root} is a temp or app-data folder, so Nellie keeps nothing here")
+        return message(f"no memory for this folder: {root} is a temp or app-data folder, so Nellie keeps nothing here")
     pdir = projects.project_dir(root, False)
     if projects.blocked(os.path.basename(pdir) if pdir else "", root, os.getcwd()):
-        return print("no memory for this folder: disabled or excluded")
+        return message("no memory for this folder: disabled or excluded")
     if pdir and os.path.exists(inject.render_marker(pdir)):
         render()
         if os.path.exists(inject.render_marker(pdir)):
-            return print("memory refresh pending for this folder")
+            return message("memory refresh pending for this folder")
     f = os.path.join(pdir, "inject.json") if pdir else None
-    print(
+    text = (
         handoff.context(disk.load(f, {}) if f else {}, pdir, os.getcwd())
         .get("hookSpecificOutput", {})
         .get("additionalContext", "no memory yet for this folder" + (f" ({f})" if f else ""))
     )
+    if view:
+        return view.digest(text)
+    print(text)
 
 
 USAGE = """usage: nellie <command>
@@ -170,17 +192,31 @@ USAGE = """usage: nellie <command>
 
 
 def main():
-    cmd = {
-        "hook": jobs.hook,
-        "capture": lambda: capture_cmd("--sync" in sys.argv),
-        "status": status_cmd,
-        "retry": retry,
-        "show": show,
-        "why": lambda: handoff.why(sys.argv[2:]),
-        "projects": projects_cmd,
-        "adopt": lambda: adopt(float(sys.argv[sys.argv.index("--hours") + 1]) if "--hours" in sys.argv else None),
-    }.get(sys.argv[1] if len(sys.argv) > 1 else "status")
-    if not cmd:
+    name = sys.argv[1] if len(sys.argv) > 1 else "status"
+    args = sys.argv[2:]
+    # Hook entry points never load the terminal view or change their output.
+    if name == "hook":
+        return jobs.hook()
+    if name == "capture":
+        return capture_cmd("--sync" in args)
+    if name == "show" and "--render" in args:
+        return render()
+
+    view = None
+    if sys.stdout.isatty() and "--plain" not in args and not (name == "status" and "--json" in args):
+        from nellie import terminal
+
+        view = terminal.View()
+    if name == "why":
+        return handoff.why([a for a in args if a != "--plain"], view)
+    if name == "adopt":
+        hours = float(args[args.index("--hours") + 1]) if "--hours" in args else None
+        return adopt(hours, view)
+    cmd = {"status": status_cmd, "retry": retry, "show": show, "projects": projects_cmd}.get(name)
+    if cmd:
+        return cmd(view)
+    if view:
+        view.help(USAGE)
+    else:
         print(USAGE)
-        sys.exit(0 if sys.argv[1] in ("-h", "--help", "help") else 2)
-    cmd()
+    sys.exit(0 if name in ("-h", "--help", "help") else 2)
