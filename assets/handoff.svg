@@ -1,0 +1,128 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="368" viewBox="0 0 880 368" role="img" aria-labelledby="title desc">
+  <title id="title">Pick up where Codex left off</title>
+  <desc id="desc">A simulated billing investigation. Claude Code picks up a failed test from a live Codex session. Later, a startup handoff links back to the decision in topics/billing.md. Excerpts are abridged.</desc>
+  <style>
+    text { font: 18px ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace; fill: #ecf1f8 }
+    .tab, .caption { font: 600 17px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif }
+    .caption { font-size: 16px }
+    .meta { font-size: 15px; fill: #afbcd1 }
+    .muted { fill: #a6b5cb }
+    .mint { fill: #7de4c2 }
+    .blue { fill: #95caff }
+    .peach { fill: #ffba91 }
+    .failed { fill: #ff9697 }
+    .scene { opacity: 0 }
+    .pickup { opacity: 1 }
+    @media (prefers-reduced-motion: no-preference) {
+      .scene, .reveal, .typing, .progress { animation: 18s linear infinite }
+      .source { animation-name: source }
+      .pickup { animation-name: pickup }
+      .proof { animation-name: proof }
+      .run { animation-name: run }
+      .result { animation-name: result }
+      .typing { animation-name: type; animation-timing-function: steps(29, end) }
+      .context { animation-name: context }
+      .evidence { animation-name: evidence }
+      .note { animation-name: note }
+      .progress { animation-name: progress }
+      @keyframes source { 0%, 23% { opacity: 1 } 24%, 99% { opacity: 0 } 100% { opacity: 1 } }
+      @keyframes pickup { 0%, 23%, 63%, 100% { opacity: 0 } 24%, 62% { opacity: 1 } }
+      @keyframes proof { 0%, 62%, 100% { opacity: 0 } 63%, 99% { opacity: 1 } }
+      @keyframes run { 0%, 6% { opacity: 0 } 8%, 100% { opacity: 1 } }
+      @keyframes result { 0%, 11% { opacity: 0 } 13%, 100% { opacity: 1 } }
+      @keyframes type { 0%, 25% { transform: translateX(0) } 32%, 100% { transform: translateX(313.2px) } }
+      @keyframes context { 0%, 33% { opacity: 0 } 35%, 100% { opacity: 1 } }
+      @keyframes evidence { 0%, 65% { opacity: 0 } 67%, 100% { opacity: 1 } }
+      @keyframes note { 0%, 73% { opacity: 0 } 75%, 100% { opacity: 1 } }
+      @keyframes progress { from { transform: scaleX(0) } to { transform: scaleX(1) } }
+    }
+  </style>
+
+  <!-- A static viewer and reduced-motion mode both show the completed pickup. -->
+  <rect width="880" height="368" rx="15" fill="#101722"/>
+  <path fill="#1c2636" d="M0 15Q0 0 15 0H865Q880 0 880 15V55H0Z"/>
+  <circle cx="26" cy="28" r="6" fill="#ff807c"/>
+  <circle cx="46" cy="28" r="6" fill="#f8c66d"/>
+  <circle cx="66" cy="28" r="6" fill="#69d69d"/>
+  <g transform="translate(-26 0)">
+    <path d="M709 20v15m0-5q12 0 12-8" stroke="#afbcd1" stroke-width="1.8" fill="none"/>
+    <g stroke="#afbcd1" stroke-width="1.8" fill="#1c2636">
+      <circle cx="709" cy="19" r="3"/><circle cx="709" cy="37" r="3"/><circle cx="721" cy="19" r="3"/>
+    </g>
+    <text x="736" y="33" class="meta">billing / retry</text>
+  </g>
+  <path d="M0 310H880" stroke="#303c50"/>
+  <text x="850" y="345" text-anchor="end" class="meta">Nellie</text>
+
+  <g class="scene source">
+    <path d="M100 54H246" stroke="#7de4c2" stroke-width="3"/>
+    <text class="tab mint" x="173" y="34" text-anchor="middle">Codex</text>
+    <text class="tab muted" x="331" y="34" text-anchor="middle">Claude Code</text>
+    <text class="tab muted" x="494" y="34" text-anchor="middle">Terminal</text>
+    <text class="mint" x="32" y="103">❯</text>
+    <text x="60" y="103">Find out why the retry charged this invoice twice.</text>
+    <text x="60" y="149">The retry creates a new event ID in billing.py.</text>
+    <g class="reveal run">
+      <text class="muted" x="32" y="204">$</text>
+      <text class="blue" x="60" y="204">pytest -q</text>
+    </g>
+    <g class="reveal result">
+      <rect x="32" y="228" width="816" height="51" rx="7" fill="#30212c"/>
+      <text class="failed" x="60" y="260">1 failed, <tspan class="mint">2 passed</tspan></text>
+      <text x="820" y="260" class="failed" text-anchor="end">exit 1</text>
+    </g>
+    <text class="caption mint" x="32" y="345">1 / 3</text>
+    <text class="caption" x="94" y="345">A test fails in Codex. The session is still open.</text>
+  </g>
+
+  <g class="scene pickup">
+    <path d="M246 54H416" stroke="#ffba91" stroke-width="3"/>
+    <text class="tab muted" x="173" y="34" text-anchor="middle">Codex</text>
+    <text class="tab peach" x="331" y="34" text-anchor="middle">Claude Code</text>
+    <text class="tab muted" x="494" y="34" text-anchor="middle">Terminal</text>
+    <text class="peach" x="32" y="103">❯</text>
+    <text x="60" y="103" textLength="313.2" lengthAdjust="spacingAndGlyphs">Pick up where Codex left off.</text>
+    <g class="typing" transform="translate(313.2 0)">
+      <rect x="60" y="78" width="360" height="34" fill="#101722"/>
+    </g>
+    <g class="reveal context">
+      <rect x="32" y="127" width="816" height="160" rx="9" fill="#182435"/>
+      <rect x="32" y="135" width="3" height="144" rx="1.5" fill="#95caff"/>
+      <text class="caption blue" x="57" y="158">Nellie · Context from Codex</text>
+      <text class="meta" x="823" y="158" text-anchor="end">Live transcript · turn still open</text>
+      <text class="muted" x="57" y="196">User</text>
+      <text x="158" y="196">Find out why the retry charged this invoice twice.</text>
+      <text class="muted" x="57" y="229">Agent</text>
+      <text x="158" y="229">The retry creates a new event ID in billing.py.</text>
+      <text class="muted" x="57" y="262">Tests</text>
+      <text x="158" y="262">pytest -q → <tspan class="failed">1 failed</tspan>, <tspan class="mint">2 passed</tspan>, exit 1</text>
+    </g>
+    <text class="caption peach" x="32" y="345">2 / 3</text>
+    <text class="caption" x="94" y="345">Claude Code picks up the investigation before Codex finishes.</text>
+  </g>
+
+  <g class="scene proof">
+    <path d="M416 54H572" stroke="#95caff" stroke-width="3"/>
+    <text class="tab muted" x="173" y="34" text-anchor="middle">Codex</text>
+    <text class="tab muted" x="331" y="34" text-anchor="middle">Claude Code</text>
+    <text class="tab blue" x="494" y="34" text-anchor="middle">Terminal</text>
+    <text class="muted" x="32" y="103">$</text>
+    <text x="60" y="103">nellie why</text>
+    <g class="reveal evidence">
+      <text class="blue" x="60" y="148">Decision [d1]</text>
+      <text x="250" y="148">Use the event ID as the retry key.</text>
+      <text class="muted" x="60" y="181">L9  User</text>
+      <text x="250" y="181">Use the event ID as the retry key. [private]</text>
+    </g>
+    <g class="reveal note">
+      <rect x="32" y="205" width="816" height="82" rx="8" fill="#162d2e"/>
+      <text class="meta mint" x="58" y="234">topics/billing.md</text>
+      <text class="meta" x="822" y="234" text-anchor="end">## Decisions</text>
+      <text x="58" y="266">- [d1] 2026-12-17 · Use the event ID as the retry key.</text>
+    </g>
+    <text class="caption blue" x="32" y="345">3 / 3</text>
+    <text class="caption" x="94" y="345">Later, trace a startup handoff to the original message and Markdown.</text>
+  </g>
+
+  <rect x="0" y="309" width="880" height="2" fill="#95caff" class="progress"/>
+</svg>
